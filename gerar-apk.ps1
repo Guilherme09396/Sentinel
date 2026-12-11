@@ -6,5 +6,5 @@ gradle -p android :app:assembleDebug --no-daemon
 if ($LASTEXITCODE -ne 0) { throw 'Falha na compilação. Confira a mensagem do Gradle.' }
 $apk = 'android/app/build/outputs/apk/debug/app-debug.apk'
 if (-not (Test-Path $apk)) { throw 'APK não encontrado.' }
-Copy-Item $apk 'Sentinel-Camera-v0.4.0-debug.apk' -Force
-Write-Host 'APK debug criado: Sentinel-Camera-v0.4.0-debug.apk'
+Copy-Item $apk 'Sentinel-Camera-v0.5.1-debug.apk' -Force
+Write-Host 'APK debug criado: Sentinel-Camera-v0.5.1-debug.apk'

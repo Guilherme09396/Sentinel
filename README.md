@@ -1,4 +1,8 @@
-# Sentinel v0.5.0 — Cloud Edition (beta)
+# Atualização v0.5.1
+
+**Antes de seguir este guia, leia [CORRECAO-v0.5.1.md](CORRECAO-v0.5.1.md)**. O fluxo de cadastro agora salva o convite antes de iniciar a visualização.
+
+# Sentinel v0.5.1 — Cloud Edition (beta)
 
 ## Objetivo
 Site/PWA e câmera Android usam a mesma origem HTTPS fixa do Cloudflare Workers. A API preserva o protocolo v0.4 e utiliza um Durable Object com SQLite para vínculos, bibliotecas, leases e mensagens de sinalização. O vídeo WebRTC não é armazenado no backend. A aplicação não usa Cloudflare Tunnel em produção.
@@ -25,10 +29,10 @@ npm run deploy
 
 O Wrangler fará upload dos arquivos de `public`, implantará a API e provisionará o Durable Object pela migração `v1` de `wrangler.jsonc`. Caso ainda não tenha um subdomínio workers.dev, configure-o no painel Cloudflare. Use um Worker novo chamado `sentinel` ou, se esse nome já pertencer a outro projeto, altere apenas `name` antes de publicar pela primeira vez. Nunca renomeie o Worker nem o Durable Object sem uma migração planejada.
 
-4. Copie a URL real informada no terminal (`https://sentinel.<seu-subdominio>.workers.dev`). Abra o site e a rota `/api/health`; a resposta esperada é `{"ok":true,"version":"0.5.0","storage":"durable"}`. Não use a URL ilustrativa. O site deve mostrar V0.5 · Cloud Edition. Não configure PUBLIC_ORIGIN e não inicie cloudflared ou npm start em produção. Depois de validar, o PC pode ser desligado.
+4. Copie a URL real informada no terminal (`https://sentinel.<seu-subdominio>.workers.dev`). Abra o site e a rota `/api/health`; a resposta esperada é `{"ok":true,"version":"0.5.1","storage":"durable"}`. Não use a URL ilustrativa. O site deve mostrar V0.5 · Cloud Edition. Não configure PUBLIC_ORIGIN e não inicie cloudflared ou npm start em produção. Depois de validar, o PC pode ser desligado.
 
 ## APK
-O APK v0.4 aceita a URL nova e serve para um teste curto. Não use essa versão continuamente em produção porque consulta a API a cada 600ms. A v0.5 usa 3 segundos em visualização, 6 segundos sem monitor, e inclui mensagem DNS mais clara. Para gerar, copie os arquivos desta versão sobre o repositório GitHub já existente, preservando a pasta `.git`. Não copie `data`, `.wrangler`, `.dev.vars`, chaves ou dependências. O workflow corrigido (Java 17, SDK 35, Gradle 8.9) está incluído. Faça commit e push; baixe o artefato `Sentinel-Camera-v0.5.0-APK` na aba Actions após a execução verde. Extraia o ZIP, instale o APK e configure a URL real do Worker. Se o Android recusar a atualização por assinatura incompatível, o debug APK anterior pode precisar ser desinstalado, o que apaga seus dados locais. Faça isso antes de criar o vínculo definitivo. Não distribua o debug APK como versão comercial.
+O APK v0.4 aceita a URL nova e serve para um teste curto. Não use essa versão continuamente em produção porque consulta a API a cada 600ms. A v0.5 usa 3 segundos em visualização, 6 segundos sem monitor, e inclui mensagem DNS mais clara. Para gerar, copie os arquivos desta versão sobre o repositório GitHub já existente, preservando a pasta `.git`. Não copie `data`, `.wrangler`, `.dev.vars`, chaves ou dependências. O workflow corrigido (Java 17, SDK 35, Gradle 8.9) está incluído. Faça commit e push; baixe o artefato `Sentinel-Camera-v0.5.1-APK` na aba Actions após a execução verde. Extraia o ZIP, instale o APK e configure a URL real do Worker. Se o Android recusar a atualização por assinatura incompatível, o debug APK anterior pode precisar ser desinstalado, o que apaga seus dados locais. Faça isso antes de criar o vínculo definitivo. Não distribua o debug APK como versão comercial.
 
 ## Teste prioritário online
 - Ative a câmera Android com o app aberto e compartilhe o convite uma única vez. Abra no navegador/PWA que será usado regularmente no monitor. Não use janela anônima ou o navegador interno de mensageiros se não quiser perder o cadastro.

@@ -14,7 +14,7 @@ with sync_playwright() as p:
     def open_page(store,remote,link=''):
         page=ctx.new_page();page.on('pageerror',lambda e:errs.append(str(e)));page.set_content(html);page.evaluate(setup,{'store':store,'remote':remote,'link':link});page.add_script_tag(content=script);return page
     page=open_page({},[],invite)
-    page.wait_for_selector('#offline-overlay');assert page.locator('#viewer-status').inner_text()=='Câmera indisponível'
+    page.wait_for_selector('.saved-card');assert not any('/join?' in x for x in page.evaluate('mockCalls'));page.click('.saved-card .primary');page.wait_for_selector('#offline-overlay');assert page.locator('#viewer-status').inner_text()=='Câmera indisponível'
     assert page.evaluate("JSON.parse(localStorage.getItem('sentinel.saved.v1')).length")==1
     assert page.evaluate('mockRemote.length')==1
     assert page.evaluate('mockHash')==''

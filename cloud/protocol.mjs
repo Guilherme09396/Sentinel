@@ -29,7 +29,7 @@ export class Protocol {
  handle(req,body){
   const t=this.now(),url=new URL(req.url),path=url.pathname,method=req.method,kv=this.kv;
   if(!allowedOrigin(req))return json(403,{error:'Origem inválida. Abra o mesmo endereço HTTPS do Sentinel.'});
-  if(path==='/api/health'&&method==='GET')return json(200,{ok:true,version:'0.5.0',storage:'durable'});
+  if(path==='/api/health'&&method==='GET')return json(200,{ok:true,version:'0.5.1',storage:'durable'});
   let monitor=monitorCookie(req);if(!validToken(monitor))monitor=null;
   if(path==='/api/library'&&['GET','POST'].includes(method)){
    let ids=monitor?kv.get(libKey(monitor)):undefined;let cookie={};
