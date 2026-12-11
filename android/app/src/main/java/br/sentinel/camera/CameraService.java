@@ -158,12 +158,14 @@ public final class CameraService extends Service {
             JSONArray events=r.getJSONArray("events");for(int j=0;j<events.length();j++){JSONObject ev=events.getJSONObject(j);try{event(ev);}catch(Exception ex){Log.e(TAG,"Falha ao processar sinal",ex);closePeer(ev.optInt("epoch",-1));}}
             for(int e:live){Peer p=peers.get(e);if(p!=null&&!p.ready&&android.os.SystemClock.elapsedRealtime()-p.started>24000){closePeer(e);p=null;}if(p==null)makeOffer(e);}
             setStatus("Câmera ativa · "+(captureAudio?(microphoneError?"falha no microfone · ":microphoneRecording?"microfone capturando · ":"microfone aguardando conexão · "):"sem áudio · ")+live.size()+" espectador(es) autorizado(s)");
+            // Faster only during the first 12 seconds of an unresolved negotiation.
+            for(Peer p:peers.values())if(!p.ready && SystemClock.elapsedRealtime()-p.started<12000){delay=1000;break;}
             failures=0;
         }catch(HttpError e){
-            clearAuthorization();closeAll();
+            delay=6000;clearAuthorization();closeAll();
             if(e.code==403||e.code==404){fail("Sessão interrompida. Ative novamente com o mesmo vínculo.");return;}
             failures++;Log.w(TAG,"Sinalização HTTP "+e.code);setStatus("Sinalização instável · HTTP "+e.code+" · tentando recuperar");
-        }catch(Exception e){clearAuthorization();closeAll();failures++;Log.e(TAG,"Falha de sinalização",e);setStatus("Sinalização instável · "+message(e));}
+        }catch(Exception e){delay=6000;clearAuthorization();closeAll();failures++;Log.e(TAG,"Falha de sinalização",e);setStatus("Sinalização instável · "+message(e));}
         schedulePoll(Math.min(15000,delay+failures*1000L));
     }
     void event(JSONObject ev) throws Exception {int e=ev.getInt("epoch");String type=ev.getString("type");if(type.equals("left")){closePeer(e);return;}if(type.equals("joined")){makeOffer(e);return;}Peer p=peers.get(e);if(p==null)return;JSONObject data=ev.getJSONObject("data");if(type.equals("answer")){p.pc.setRemoteDescription(new Sdp(){@Override public void onSetSuccess(){queue(()->{if(peers.get(e)!=p)return;p.ready=true;for(IceCandidate c:p.pending)p.pc.addIceCandidate(c);p.pending.clear();});}@Override public void onSetFailure(String error){queue(()->{if(peers.get(e)==p)closePeer(e);});}},new SessionDescription(SessionDescription.Type.ANSWER,data.getString("sdp")));}else if(type.equals("ice")){IceCandidate c=new IceCandidate(data.optString("sdpMid",""),data.optInt("sdpMLineIndex",0),data.getString("candidate"));if(p.ready)p.pc.addIceCandidate(c);else if(p.pending.size()<128)p.pending.add(c);}}

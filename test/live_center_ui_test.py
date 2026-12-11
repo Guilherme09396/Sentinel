@@ -12,6 +12,16 @@ with sync_playwright() as p:
     page=browser.new_page(viewport={'width':390,'height':844});page.set_default_timeout(18000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.set_content(html);page.evaluate(setup);page.add_script_tag(content=(root/'app.js').read_text());page.wait_for_selector('#wall-grid .wall-tile');page.wait_for_function("[...document.querySelectorAll('.wall-screen video')].filter(v=>v.srcObject?.getVideoTracks().length>0).length===4")
     assert page.evaluate('sessions.size===4');assert page.evaluate("[...document.querySelectorAll('.wall-screen video')].every(v=>v.muted&&v.srcObject.getAudioTracks().length===1)")
     page.locator('.wall-actions button').nth(0).click();assert page.evaluate("!document.querySelector('.wall-screen video').muted");page.locator('.wall-actions button').nth(2).click();assert page.evaluate("[...document.querySelectorAll('.wall-screen video')].filter(v=>!v.muted).length===1")
+    # Studio: focus and switch without creating a new authenticated media session.
+    page.evaluate("window.beforeFocus=[...sessions.keys()];window.beforeJoins=calls.filter(x=>x[0]==='/api/join').length")
+    page.locator('.wall-screen').nth(0).click();assert page.locator('body').evaluate("e=>e.classList.contains('wall-expanded')");assert page.locator('.wall-tile:visible').count()==1
+    page.locator('#wall-focus-options button').nth(2).click();assert page.locator('.wall-tile:visible strong').inner_text()=='Ambiente 3'
+    assert page.evaluate("JSON.stringify([...sessions.keys()])===JSON.stringify(beforeFocus)&&calls.filter(x=>x[0]==='/api/join').length===beforeJoins")
+    page.click('#wall-focus-back');assert page.locator('.wall-tile:visible').count()==4
+    page.keyboard.press('Escape');assert not page.locator('body').evaluate("e=>e.classList.contains('wall-expanded')")
+    page.click('#wall-one');assert page.locator('#wall-grid').get_attribute('data-columns')=='1';assert page.evaluate("JSON.parse(localStorage.getItem('sentinel.wall.owner')).columns===1")
+    page.click('#wall-two');assert page.locator('#wall-grid').get_attribute('data-columns')=='2'
+    assert page.evaluate("negotiationDelay(3000,1000,false,1001)===1000&&negotiationDelay(3000,1000,true,1001)===3000&&negotiationDelay(3000,1000,false,13000)===3000&&negotiationDelay(4000,0,false,13000)===4000")
     page.click('#wall-custom');page.wait_for_function('sessions.size===0');assert page.locator('.wall-tile').count()==4
     page.locator('.wall-tile select').nth(0).select_option('cam0');page.locator('.wall-tile select').nth(1).select_option('cam2');page.wait_for_function('sessions.size===2');assert page.locator('.wall-tile select').nth(1).locator('option[value=cam0]').is_disabled();assert page.evaluate("JSON.parse(localStorage.getItem('sentinel.wall.owner')).slots[1]==='cam2'")
     page.wait_for_function("[...document.querySelectorAll('.wall-screen video')].filter(v=>v.srcObject?.getVideoTracks().length>0).length===2")
@@ -21,4 +31,4 @@ with sync_playwright() as p:
     page.evaluate("camList=camList.filter(c=>c.id!=='cam2');refresh()")
     page.wait_for_function("sessions.size===1&&document.querySelectorAll('.wall-tile select')[1].value==='' ")
     page.locator('.wall-actions button').nth(1).click();page.wait_for_selector('#watch');page.wait_for_function('sessions.size===1');assert page.evaluate('wall.tiles.size===0');assert not errors,errors
-    print('Live Center: 4 negotiated synthetic track pairs, audio tracks and exclusive audio selection, 4 custom slots, saved preferences, 5 viewport sizes, pause, revocation, single-view handoff OK');browser.close()
+    print('Studio: focus and switch without join, layout preferences, bounded fast polling; 4 negotiated synthetic track pairs, audio tracks and exclusive audio selection, 4 custom slots, saved preferences, 5 viewport sizes, pause, revocation, single-view handoff OK');browser.close()
