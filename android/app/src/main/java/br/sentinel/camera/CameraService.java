@@ -5,6 +5,10 @@ import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.os.*;
 import android.util.Log;
+import android.view.OrientationEventListener;
+import android.hardware.SensorManager;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraCharacteristics;
 import org.webrtc.*;
 import org.json.*;
 import java.io.*;
@@ -36,6 +40,47 @@ public final class CameraService extends Service {
 
     private static final String TAG="SentinelCamera";
     private boolean front;
+    private volatile int physicalOrientation=-1;
+    private OrientationEventListener orientationListener;
+    private void startOrientation(){
+        orientationListener=new OrientationEventListener(this,SensorManager.SENSOR_DELAY_NORMAL){
+            @Override public void onOrientationChanged(int degrees){
+                if(degrees==ORIENTATION_UNKNOWN)return;
+                physicalOrientation=FrameOrientation.stableQuadrant(physicalOrientation,degrees);
+            }
+        };
+        if(orientationListener.canDetectOrientation())orientationListener.enable();
+    }
+    private int sensorOrientation(CameraEnumerator en,String name){
+        try{
+            if(en instanceof Camera2Enumerator){
+                Integer angle=getSystemService(CameraManager.class).getCameraCharacteristics(name).get(CameraCharacteristics.SENSOR_ORIENTATION);
+                return angle==null?-1:angle;
+            }
+            // Camera1Enumerator exposes the camera index in the device name.
+            java.util.regex.Matcher m=java.util.regex.Pattern.compile("^Camera (\\d+),").matcher(name);
+            if(m.find()){
+                android.hardware.Camera.CameraInfo info=new android.hardware.Camera.CameraInfo();
+                android.hardware.Camera.getCameraInfo(Integer.parseInt(m.group(1)),info);
+                return info.orientation;
+            }
+        }catch(Exception e){Log.w(TAG,"Orientação do sensor indisponível",e);}
+        return -1;
+    }
+    private CapturerObserver orientedObserver(CapturerObserver target,int sensor,boolean facingFront){
+        return new CapturerObserver(){
+            @Override public void onCapturerStarted(boolean ok){target.onCapturerStarted(ok);}
+            @Override public void onCapturerStopped(){target.onCapturerStopped();}
+            @Override public void onFrameCaptured(VideoFrame frame){
+                int rotation=FrameOrientation.rotation(sensor,physicalOrientation,facingFront,frame.getRotation());
+                if(rotation==frame.getRotation()){target.onFrameCaptured(frame);return;}
+                // Forward the existing buffer with corrected metadata; do not duplicate pixels.
+                frame.getBuffer().retain();
+                VideoFrame adjusted=new VideoFrame(frame.getBuffer(),rotation,frame.getTimestampNs());
+                try{target.onFrameCaptured(adjusted);}finally{adjusted.release();}
+            }
+        };
+    }
     private static final String CHANNEL="sentinel_capture";
     private final Handler main=new Handler(Looper.getMainLooper());
     @Override public IBinder onBind(Intent i){return null;}
@@ -47,6 +92,7 @@ public final class CameraService extends Service {
         NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Monitoramento ativo",NotificationManager.IMPORTANCE_LOW));
         running=true;status="Preparando câmera…";invite="";
         try{if(Build.VERSION.SDK_INT>=29)startForeground(1,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);else startForeground(1,notification());wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Sentinel:CameraCapture");wake.setReferenceCounted(false);wake.acquire();}catch(Exception e){status="Falha ao iniciar serviço de câmera.";stopSelf();return START_NOT_STICKY;}
+        try{startOrientation();}catch(RuntimeException e){Log.w(TAG,"Sensor de orientação indisponível",e);}
         worker.execute(()->{try{if(closing)return;initCapture();if(closing)return;createRoom();schedulePoll(0);}catch(Exception e){Log.e(TAG,"Falha na inicialização",e);fail("Falha ao iniciar câmera ou servidor: "+message(e));}});return START_NOT_STICKY;
     }
     Notification notification(){PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,CameraService.class).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);return new Notification.Builder(this,CHANNEL).setSmallIcon(br.sentinel.camera.R.drawable.ic_sentinel).setContentTitle("Sentinel · câmera em monitoramento").setContentText(status).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).addAction(new Notification.Action.Builder(null,"Encerrar",stop).build()).build();}
@@ -56,10 +102,10 @@ public final class CameraService extends Service {
     void initCapture() throws Exception {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(this).createInitializationOptions());egl=EglBase.create();
         factory=PeerConnectionFactory.builder().setVideoEncoderFactory(new SoftwareVideoEncoderFactory()).setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext())).createPeerConnectionFactory();
-        CameraEnumerator en=Camera2Enumerator.isSupported(this)?new Camera2Enumerator(this):new Camera1Enumerator(false);CameraVideoCapturer chosen=null;
+        CameraEnumerator en=Camera2Enumerator.isSupported(this)?new Camera2Enumerator(this):new Camera1Enumerator(false);CameraVideoCapturer chosen=null;String chosenName=null;
         CameraVideoCapturer.CameraEventsHandler events=new CameraVideoCapturer.CameraEventsHandler(){public void onCameraError(String e){fail("Erro na câmera. Reinicie o monitoramento.");}public void onCameraDisconnected(){fail("Câmera desconectada.");}public void onCameraFreezed(String e){fail("Captura interrompida. Reinicie o monitoramento.");}public void onCameraOpening(String n){}public void onFirstFrameAvailable(){}public void onCameraClosed(){}};
-        for(String n:en.getDeviceNames())if(en.isFrontFacing(n)==front){chosen=en.createCapturer(n,events);if(chosen!=null)break;}
-        if(chosen==null)throw new IOException("Câmera indisponível");capturer=chosen;source=factory.createVideoSource(false);texture=SurfaceTextureHelper.create("SentinelCapture",egl.getEglBaseContext());capturer.initialize(texture,this,source.getCapturerObserver());capturer.startCapture((height*16/9+1)&~1,height,24);track=factory.createVideoTrack("sentinel-video",source);
+        for(String n:en.getDeviceNames())if(en.isFrontFacing(n)==front){chosen=en.createCapturer(n,events);if(chosen!=null){chosenName=n;break;}}
+        if(chosen==null)throw new IOException("Câmera indisponível");capturer=chosen;source=factory.createVideoSource(false);texture=SurfaceTextureHelper.create("SentinelCapture",egl.getEglBaseContext());capturer.initialize(texture,this,orientedObserver(source.getCapturerObserver(),sensorOrientation(en,chosenName),front));capturer.startCapture((height*16/9+1)&~1,height,24);track=factory.createVideoTrack("sentinel-video",source);
     }
     void createRoom() throws Exception {
         JSONObject stored=DeviceStore.read(this,base);
@@ -105,5 +151,5 @@ public final class CameraService extends Service {
     void closePeer(int e){Peer old=peers.remove(e);if(old!=null){try{old.pc.close();}catch(RuntimeException ex){Log.e(TAG,"Falha ao fechar conexão",ex);}try{old.pc.dispose();}catch(RuntimeException ex){Log.e(TAG,"Falha ao liberar conexão",ex);}}}
     void closeAll(){for(int e:new ArrayList<>(peers.keySet()))closePeer(e);}
     @Override public void onTaskRemoved(Intent rootIntent){stopSelf();super.onTaskRemoved(rootIntent);}
-    @Override public void onDestroy(){closing=true;invite="";if(!status.startsWith("Falha")&&!status.startsWith("Erro")&&!status.startsWith("Sessão")&&!status.startsWith("Câmera desconectada")&&!status.startsWith("Captura interrompida"))status="Monitoramento encerrado";stopForeground(STOP_FOREGROUND_REMOVE);worker.execute(()->{try{closeAll();if(capturer!=null){try{capturer.stopCapture();}catch(Exception ignored){}capturer.dispose();}if(track!=null)track.dispose();if(source!=null)source.dispose();if(texture!=null)texture.dispose();if(factory!=null)factory.dispose();if(egl!=null)egl.release();if(auth!=null&&id!=null)try{request("leave","POST",new JSONObject(),auth,id);}catch(Exception ignored){}}finally{if(wake!=null&&wake.isHeld())wake.release();running=false;}});worker.shutdown();super.onDestroy();}
+    @Override public void onDestroy(){closing=true;if(orientationListener!=null){orientationListener.disable();orientationListener=null;}invite="";if(!status.startsWith("Falha")&&!status.startsWith("Erro")&&!status.startsWith("Sessão")&&!status.startsWith("Câmera desconectada")&&!status.startsWith("Captura interrompida"))status="Monitoramento encerrado";stopForeground(STOP_FOREGROUND_REMOVE);worker.execute(()->{try{closeAll();if(capturer!=null){try{capturer.stopCapture();}catch(Exception ignored){}capturer.dispose();}if(track!=null)track.dispose();if(source!=null)source.dispose();if(texture!=null)texture.dispose();if(factory!=null)factory.dispose();if(egl!=null)egl.release();if(auth!=null&&id!=null)try{request("leave","POST",new JSONObject(),auth,id);}catch(Exception ignored){}}finally{if(wake!=null&&wake.isHeld())wake.release();running=false;}});worker.shutdown();super.onDestroy();}
 }

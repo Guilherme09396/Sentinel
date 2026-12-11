@@ -1,5 +1,10 @@
 import {json,allowedOrigin} from './protocol.mjs';
 const token=(n=24)=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+// 32 unambiguous symbols; 8 characters = 40 random bits.
+const PAIR_ALPHABET='23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const pairCode=()=>Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>PAIR_ALPHABET[b&31]).join('');
+const normalizePair=s=>typeof s==='string'&&s.length<=16?s.trim().replace(/[ -]/g,'').toUpperCase():'';
+const validPair=s=>/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/.test(s);
 const valid=(s,n=32)=>typeof s==='string'&&s.length===n&&/^[\w-]+$/.test(s);
 const email=s=>typeof s==='string'?s.trim().toLowerCase():'';
 const goodEmail=s=>s.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
@@ -29,11 +34,11 @@ export class Premium {
  device(r){return {id:r.id,owner:r.owner,camera:r.camera,name:r.name,iceServers:this.ice};}
  handle(req,body={}){const url=new URL(req.url),path=url.pathname.slice(5),method=req.method,post=method==='POST',a=this.auth(req),uid=a?.uid,auth=(req.headers.get('Authorization')||'').replace(/^Bearer /,'');
  if(!allowedOrigin(req)||(a&&post&&req.headers.get('Origin')!==url.origin))return err(403,'Origem inválida');if(!['GET','POST'].includes(method))return err(405,'Método inválido');
- if(path==='health'&&!post)return json(200,{ok:true,version:'0.6.1'});
+ if(path==='health'&&!post)return json(200,{ok:true,version:'0.6.2'});
  if(path==='account'&&!post)return a?json(200,{email:this.get('user:'+uid)?.email,uid}):err(401,'Entre na sua conta.');
  if(path==='logout'&&post){if(a)this.del('session:'+a.sid);return json(200,{ok:true},{'Set-Cookie':cookie('',0)});}
- if(path==='pair'&&post){if(!a)return err(401,'Entre na sua conta.');if(!this.rate('pair:'+uid,12,60000))return err(429,'Tente mais tarde.');const old=this.get('pairActive:'+uid);if(old)this.del('pair:'+old);const code=token(18);this.put('pair:'+code,{uid,sid:a.sid,expires:this.now()+300000});this.put('pairActive:'+uid,code);return json(200,{code,expiresIn:300});}
- if(path==='create'&&post){if(a)return this.create(uid,body,a.sid);if(!valid(body.pair,24))return err(401,'Vincule o aplicativo à sua conta.');const p=this.get('pair:'+body.pair);if(!p||p.expires<=this.now()||!this.session(p.sid))return err(403,'Código inválido ou expirado.');const response=this.create(p.uid,body);if(response.ok){this.del('pair:'+body.pair);this.del('pairActive:'+p.uid);}return response;}
+ if(path==='pair'&&post){if(!a)return err(401,'Entre na sua conta.');if(!this.rate('pair:'+uid,12,60000))return err(429,'Tente mais tarde.');const old=this.get('pairActive:'+uid);if(old&&this.get('pair:'+old)?.uid===uid)this.del('pair:'+old);let code;for(let i=0;i<8;i++){const candidate=pairCode();const existing=this.get('pair:'+candidate);if(!existing||existing.expires<=this.now()){code=candidate;break;}}if(!code)return err(503,'Não foi possível gerar o código. Tente novamente.');this.put('pair:'+code,{uid,sid:a.sid,expires:this.now()+300000});this.put('pairActive:'+uid,code);return json(200,{code,expiresIn:300});}
+ if(path==='create'&&post){if(a)return this.create(uid,body,a.sid);const code=normalizePair(body.pair);if(!validPair(code))return err(401,'Informe o código de vínculo de 8 caracteres.');const ip=req.headers.get('CF-Connecting-IP')||'local';if(!this.rate('pair-redeem-ip:'+ip,15,300000)||!this.rate('pair-redeem-global',300,300000))return err(429,'Muitas tentativas de vínculo. Aguarde cinco minutos.');const p=this.get('pair:'+code);if(!p||p.expires<=this.now()||!this.session(p.sid)||this.get('pairActive:'+p.uid)!==code)return err(403,'Código inválido ou expirado.');const response=this.create(p.uid,body);if(response.ok){this.del('pair:'+code);this.del('pairActive:'+p.uid);}return response;}
  if(path==='library'&&!post){if(!a)return err(401,'Entre na sua conta.');const items=(this.get('index:'+uid)||[]).map(x=>this.room(x)).filter(r=>r&&this.access(r,uid)).map(r=>{this.clean(r);return this.info(r,uid)});return json(200,{items});}
  const r=this.room(url.searchParams.get('id'));if(!r)return err(404,'Câmera não encontrada.');const owner=uid===r.uid,member=this.access(r,uid),device=valid(auth)&&auth===r.owner,camera=valid(auth)&&auth===r.camera&&(!r.webSid||r.webSid===a?.sid);let v=valid(auth)&&r.viewers[auth]?.sid===a?.sid?r.viewers[auth]:null;
  if(!owner&&!member&&!device&&!camera&&!v)return err(403,'Acesso não autorizado.');this.clean(r);v=valid(auth)&&r.viewers[auth]?.sid===a?.sid?r.viewers[auth]:null;
