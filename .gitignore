@@ -13,3 +13,5 @@ node_modules/
 .wrangler/
 .dev.vars*
 .env*
+
+android/app/src/main/assets/vigia-person.tflite

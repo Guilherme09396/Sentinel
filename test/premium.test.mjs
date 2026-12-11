@@ -43,3 +43,28 @@ test('efficiency: activity is owner-only, includes no tokens, audit is bounded a
 });
 
  test('fast connect: atomic resume at spectator limit, no unauthorized takeover',async()=>{const s=setup(),a=await s.login('a'),b=await s.login('b'),d=await camera(s,a);await grant(s,a,d.id,'b');const v=(await join(s,a,d.id)).data;const b1=(await join(s,b,d.id)).data;const b2=(await join(s,b,d.id)).data;assert.equal((await s.call('join',{id:d.id,cookie:b,body:{resume:v.viewer}})).status,409);const r=await s.call('join',{id:d.id,cookie:a,body:{resume:v.viewer}});assert.equal(r.status,200);assert.notEqual(r.data.viewer,v.viewer);assert.equal((await s.call('poll',{id:d.id,cookie:a,auth:v.viewer})).status,403);const p=await s.call('poll',{id:d.id,auth:d.camera});assert.equal(p.data.viewerCount,3);assert.deepEqual(new Set(p.data.epochs),new Set([b1.epoch,b2.epoch,r.data.epoch]));assert.ok(p.data.events.some(e=>e.type==='joined'&&e.epoch===r.data.epoch));});
+
+test('vigia: explicit device opt-in, owner-only control, fresh camera report and count alerts',async()=>{
+ const s=setup(),a=await s.login('a'),b=await s.login('b');const code=(await s.call('pair',{cookie:a,body:{}})).data.code;const d=(await s.call('create',{body:{pair:code,guardCapable:true}})).data;await grant(s,a,d.id,'b');
+ const ctrl=(cookie,body)=>s.call('guard',{id:d.id,cookie,body});
+ assert.equal((await ctrl(b,{armed:true,expected:2})).status,403);assert.equal((await ctrl(a,{armed:true,expected:9})).status,400);assert.equal((await ctrl(a,{armed:true,expected:2})).status,200);
+ const poll=()=>s.call('poll',{id:d.id,auth:d.camera});const cmd=(await poll()).data.guard;assert.ok(cmd.armed);assert.ok(cmd.epoch);
+ const report=(body,auth=d.camera)=>s.call('guard-report',{id:d.id,auth,body:{epoch:cmd.epoch,...body}});
+ assert.equal((await report({state:'ok',count:3},d.owner)).status,403);assert.equal((await report({state:'ok',count:3,photo:'no'})).status,400);
+ assert.equal((await report({state:'ok',count:3})).status,200);assert.equal((await report({state:'ok',count:3})).status,429);
+ s.clock.t+=4000;await poll();assert.equal((await report({state:'ok',count:3})).status,200);
+ let info=(await s.call('status',{id:d.id,cookie:a})).data;assert.equal(info.guard.state,'ok');assert.deepEqual(info.guardEvents,[{at:s.clock.t,count:3,expected:2}]);
+ const shared=(await s.call('status',{id:d.id,cookie:b})).data;assert.equal(shared.guard,undefined);assert.equal(shared.guardEvents,undefined);
+ s.clock.t+=4000;await poll();await report({state:'ok',count:4});assert.equal((await s.call('status',{id:d.id,cookie:a})).data.guardEvents.length,1);
+ await ctrl(a,{armed:false});assert.equal((await report({state:'ok',count:3})).status,409);assert.equal((await poll()).data.guard.armed,false);
+});
+test('vigia: no stale or false healthy state, offline resets arm, old reports rejected',async()=>{
+ const s=setup(),a=await s.login('a'),d=await camera(s,a);const ctrl=body=>s.call('guard',{id:d.id,cookie:a,body});assert.equal((await ctrl({armed:true,expected:0})).status,400);
+ const fresh=(await s.call('resume',{id:d.id,auth:d.owner,body:{guardCapable:true}})).data;assert.equal((await ctrl({armed:true,expected:0})).status,200);
+ const poll=()=>s.call('poll',{id:d.id,auth:fresh.camera});const cmd=(await poll()).data.guard;const report=body=>s.call('guard-report',{id:d.id,auth:fresh.camera,body:{epoch:cmd.epoch,...body}});
+ assert.equal((await report({state:'error'})).status,200);assert.equal((await s.call('status',{id:d.id,cookie:a})).data.guard.state,'error');
+ s.clock.t+=4000;await poll();await report({state:'ok',count:1});s.clock.t+=4000;await poll();await report({state:'thermal'});s.clock.t+=4000;await poll();await report({state:'ok',count:1});assert.equal((await s.call('status',{id:d.id,cookie:a})).data.guardEvents.length,0);
+ for(let i=0;i<6;i++){s.clock.t+=4000;await poll()}assert.equal((await s.call('status',{id:d.id,cookie:a})).data.guard.state,'waiting');
+ s.clock.t+=23000;assert.equal((await s.call('status',{id:d.id,cookie:a})).data.guard.state,'offline');assert.equal((await poll()).data.guard.armed,false);assert.equal((await report({state:'ok',count:1})).status,409);
+ assert.equal((await ctrl({armed:true,expected:2})).status,200);assert.notEqual((await poll()).data.guard.epoch,cmd.epoch);assert.equal((await report({state:'ok',count:4})).status,409);
+});

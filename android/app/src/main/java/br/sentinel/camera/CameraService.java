@@ -34,6 +34,10 @@ public final class CameraService extends Service {
     private AudioSource audioSource;
     private AudioTrack audioTrack;
     private boolean captureAudio, mediaEnabled;
+    private boolean vigiaAllowed;
+    private volatile VigiaDetector vigia;
+    private volatile boolean vigiaThermal;
+    public static volatile boolean vigiaOptIn=false;
     private volatile boolean microphoneError=false, microphoneRecording=false;
     private volatile long lastSampleAt=0;
     private volatile int microphonePeak=0;
@@ -103,6 +107,7 @@ public final class CameraService extends Service {
             @Override public void onCapturerStopped(){target.onCapturerStopped();}
             @Override public void onFrameCaptured(VideoFrame frame){
                 int rotation=FrameOrientation.rotation(sensor,physicalOrientation,facingFront,frame.getRotation());
+                VigiaDetector g=vigia;if(g!=null&&!vigiaThermal)g.frame(frame,rotation);
                 if(rotation==frame.getRotation()){target.onFrameCaptured(frame);return;}
                 // Forward the existing buffer with corrected metadata; do not duplicate pixels.
                 frame.getBuffer().retain();
@@ -117,7 +122,7 @@ public final class CameraService extends Service {
     @Override public int onStartCommand(Intent i,int flags,int startId){
         if(i!=null&&"STOP".equals(i.getAction())){stopSelf();return START_NOT_STICKY;}
         if(i==null){stopSelf();return START_NOT_STICKY;}if(running)return START_NOT_STICKY;
-        base=BuildConfig.SERVER_ORIGIN;pair=i.getStringExtra("pair");camName=i.getStringExtra("name");height=i.getIntExtra("height",480);front=i.getBooleanExtra("front",false);captureAudio=i.getBooleanExtra("audio",false);
+        base=BuildConfig.SERVER_ORIGIN;pair=i.getStringExtra("pair");camName=i.getStringExtra("name");height=i.getIntExtra("height",480);front=i.getBooleanExtra("front",false);captureAudio=i.getBooleanExtra("audio",false);vigiaAllowed=i.getBooleanExtra("vigia",false);vigiaOptIn=vigiaAllowed;if(vigiaAllowed)vigia=new VigiaDetector(this);
         if(captureAudio&&checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED){status="Falha: microfone não autorizado.";stopSelf();return START_NOT_STICKY;}audioActive=captureAudio;
         if(base==null||!base.startsWith("https://")){stopSelf();return START_NOT_STICKY;}
         NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Monitoramento ativo",NotificationManager.IMPORTANCE_LOW));
@@ -167,7 +172,7 @@ public final class CameraService extends Service {
             return;
         }
         int thermal=Build.VERSION.SDK_INT>=29?getSystemService(PowerManager.class).getCurrentThermalStatus():0;
-        PowerPolicy.Profile profile=PowerPolicy.profile(height,thermal,captureRunning && captureFps==12);
+        PowerPolicy.Profile profile=PowerPolicy.profile(peers.isEmpty()&&vigia!=null&&vigia.armed()?480:height,thermal,captureRunning && captureFps==12);
         if(!captureRunning){
             capturer.startCapture(profile.width(),profile.height(),profile.fps());
             captureRunning=true;
@@ -187,10 +192,10 @@ public final class CameraService extends Service {
             if(p.videoSender.setParameters(params)){p.budget=cap;p.budgetFps=captureFps;}
         }catch(RuntimeException ex){Log.w(TAG,"Limite de vídeo não suportado pelo dispositivo");}
     }
-    void pauseCapture(){try{updateCapture(false);}catch(Exception e){Log.w(TAG,"Falha ao suspender captura",e);fail("Captura interrompida. Reinicie o monitoramento.");}}
+    void pauseCapture(){VigiaDetector g=vigia;if(g!=null)g.disarm();try{updateCapture(false);}catch(Exception e){Log.w(TAG,"Falha ao suspender captura",e);fail("Captura interrompida. Reinicie o monitoramento.");}}
     void createRoom() throws Exception {
         JSONObject stored=DeviceStore.read(this,base);
-        JSONObject payload=new JSONObject().put("name",camName);
+        JSONObject payload=new JSONObject().put("name",camName).put("guardCapable",vigiaAllowed);
         JSONObject r=stored!=null?request("resume","POST",payload,stored.getString("owner"),stored.getString("id")):request("create","POST",payload.put("pair",pair==null?"":pair),null,null);
         pair=null;id=r.getString("id");auth=r.getString("camera");ice=parseIce(r.getJSONArray("iceServers"));
         DeviceStore.write(this,base,id,r.getString("owner"));
@@ -210,13 +215,19 @@ public final class CameraService extends Service {
             for(int e:new ArrayList<>(peers.keySet()))if(!live.contains(e))closePeer(e);
             // Close revoked peers first. Do not wake the sensor for an expired response.
             boolean needed=!live.isEmpty() && SystemClock.elapsedRealtime()-requestedAt<15000;
-            if(!needed){clearAuthorization();updateCapture(false);}
-            else updateCapture(true);
+            VigiaDetector g=vigia;boolean guardOn=false;JSONObject guard=r.optJSONObject("guard");
+            if(g!=null){String epoch=guard!=null&&guard.optBoolean("armed",false)?guard.optString("epoch",""):"";g.setCommand(epoch.isEmpty()?null:epoch,requestedAt);guardOn=g.armed();}
+            int thermal=Build.VERSION.SDK_INT>=29?getSystemService(PowerManager.class).getCurrentThermalStatus():0;
+            vigiaThermal=thermal>=PowerManager.THERMAL_STATUS_SEVERE;
+            if(guardOn&&vigiaThermal)g.thermal();
+            if(!needed)clearAuthorization();
+            updateCapture(needed||(guardOn&&!vigiaThermal));
             confirmAuthorization(requestedAt,needed);
             if(!needed && !live.isEmpty()){closeAll();schedulePoll(1000);return;}
             JSONArray events=r.getJSONArray("events");for(int j=0;j<events.length();j++){JSONObject ev=events.getJSONObject(j);try{event(ev);}catch(Exception ex){Log.e(TAG,"Falha ao processar sinal",ex);closePeer(ev.optInt("epoch",-1));}}
             for(int e:live){Peer p=peers.get(e);if(p!=null&&!p.ready&&android.os.SystemClock.elapsedRealtime()-p.started>24000){closePeer(e);p=null;}if(p==null)makeOffer(e);else applyBudget(p,live.size());}
-            setStatus(live.isEmpty()?"Em espera econômica · câmera física suspensa":"Câmera ativa · "+captureHeight+"p / "+captureFps+" fps · "+microphoneStatus()+" · "+live.size()+" espectador(es) autorizado(s)");
+            if(g!=null&&guardOn){VigiaDetector.Report report=g.take();if(report!=null){try{JSONObject payload=new JSONObject().put("epoch",report.epoch).put("state",report.state);if("ok".equals(report.state))payload.put("count",report.count);request("guard-report","POST",payload,auth,id);}catch(Exception e){Log.w(TAG,"Relatório Vigia não confirmado");}}}
+            setStatus(live.isEmpty()?(guardOn?(vigiaThermal?"Vigia pausado · aquecimento":"Vigia armado · consulte o estado da análise no painel") : "Em espera econômica · câmera física suspensa"):"Câmera ativa · "+captureHeight+"p / "+captureFps+" fps · "+microphoneStatus()+" · "+live.size()+" espectador(es) autorizado(s)");
             // Faster only during the first 20 seconds of an unresolved negotiation.
             for(Peer p:peers.values())if(!p.connected && SystemClock.elapsedRealtime()-p.started<20000){delay=1000;break;}
             failures=0;
@@ -241,5 +252,5 @@ public final class CameraService extends Service {
     void closePeer(int e){Peer old=peers.remove(e);if(old!=null){try{old.pc.close();}catch(RuntimeException ex){Log.e(TAG,"Falha ao fechar conexão",ex);}try{old.pc.dispose();}catch(RuntimeException ex){Log.e(TAG,"Falha ao liberar conexão",ex);}}}
     void closeAll(){for(int e:new ArrayList<>(peers.keySet()))closePeer(e);}
     @Override public void onTaskRemoved(Intent rootIntent){stopSelf();super.onTaskRemoved(rootIntent);}
-    @Override public void onDestroy(){closing=true;main.removeCallbacks(privacyWatch);clearAuthorization();if(orientationListener!=null){orientationListener.disable();orientationListener=null;}invite="";if(!status.startsWith("Falha")&&!status.startsWith("Erro")&&!status.startsWith("Sessão")&&!status.startsWith("Câmera desconectada")&&!status.startsWith("Captura interrompida"))status="Monitoramento encerrado";stopForeground(STOP_FOREGROUND_REMOVE);worker.execute(()->{try{closeAll();if(capturer!=null){if(captureRunning)try{capturer.stopCapture();}catch(Exception ignored){}captureRunning=false;capturer.dispose();}synchronized(mediaLock){if(track!=null){track.dispose();track=null;}if(audioTrack!=null){audioTrack.dispose();audioTrack=null;}if(audioSource!=null){audioSource.dispose();audioSource=null;}}if(source!=null)source.dispose();if(texture!=null)texture.dispose();if(factory!=null)factory.dispose();if(egl!=null)egl.release();if(auth!=null&&id!=null)try{request("leave","POST",new JSONObject(),auth,id);}catch(Exception ignored){}}finally{if(wake!=null&&wake.isHeld())wake.release();audioActive=false;running=false;}});worker.shutdown();super.onDestroy();}
+    @Override public void onDestroy(){closing=true;VigiaDetector g=vigia;vigia=null;if(g!=null)g.close();vigiaOptIn=false;main.removeCallbacks(privacyWatch);clearAuthorization();if(orientationListener!=null){orientationListener.disable();orientationListener=null;}invite="";if(!status.startsWith("Falha")&&!status.startsWith("Erro")&&!status.startsWith("Sessão")&&!status.startsWith("Câmera desconectada")&&!status.startsWith("Captura interrompida"))status="Monitoramento encerrado";stopForeground(STOP_FOREGROUND_REMOVE);worker.execute(()->{try{closeAll();if(capturer!=null){if(captureRunning)try{capturer.stopCapture();}catch(Exception ignored){}captureRunning=false;capturer.dispose();}synchronized(mediaLock){if(track!=null){track.dispose();track=null;}if(audioTrack!=null){audioTrack.dispose();audioTrack=null;}if(audioSource!=null){audioSource.dispose();audioSource=null;}}if(source!=null)source.dispose();if(texture!=null)texture.dispose();if(factory!=null)factory.dispose();if(egl!=null)egl.release();if(auth!=null&&id!=null)try{request("leave","POST",new JSONObject(),auth,id);}catch(Exception ignored){}}finally{if(wake!=null&&wake.isHeld())wake.release();audioActive=false;running=false;}});worker.shutdown();super.onDestroy();}
 }
