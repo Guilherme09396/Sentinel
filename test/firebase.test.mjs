@@ -24,3 +24,26 @@ test('Provider errors distinguish configuration, upstream outage and bad credent
   const result=await firebaseAuth(request,{email,password},{key:'test-key-123456789012345',rate:()=>true,issue:()=>{throw Error('must not issue')},fetcher:async()=>Response.json({error:{message}},{status})});assert.equal(result.status,expected);assert.ok((await result.text()).includes(code));
  }
 });
+
+
+test('Firebase uses manual redirects compatible with older Workers, for all auth operations',async()=>{
+ for(const action of ['signup','login','reset','resend']){
+  const request=new Request(origin+'/api/auth/'+action,{method:'POST',headers:{Origin:origin}});
+  const calls=[];
+  const r=await firebaseAuth(request,{email,password},{key:'test-key-123456789012345',rate:()=>true,issue:()=>Response.json({ok:true}),fetcher:async(url,opts)=>{
+   assert.equal(opts.redirect,'manual');assert.equal(new URL(url).origin,'https://identitytoolkit.googleapis.com');calls.push(url);
+   return Response.json(url.includes('accounts:lookup')?{users:[{localId:'uid',email,emailVerified:action==='login'}]}:{idToken:'provider-token',localId:'uid'});
+  }});
+  assert.equal(r.status,200);assert.ok(calls.length>0);
+ }
+});
+test('Firebase refuses upstream redirects without sending credentials to the destination',async()=>{
+ const request=new Request(origin+'/api/auth/signup',{method:'POST',headers:{Origin:origin}});
+ for(const status of [301,302,303,307,308]){
+  let calls=0;
+  const result=await firebaseAuth(request,{email,password},{key:'test-key-123456789012345',rate:()=>true,issue:()=>{throw Error('must not issue')},fetcher:async(url,opts)=>{
+   assert.equal(opts.redirect,'manual');calls++;return new Response(null,{status,headers:{Location:'https://evil.example'}});
+  }});
+  assert.equal(calls,1);assert.equal(result.status,503);assert.match(await result.text(),/AUTH-SIGNUP/);
+ }
+});

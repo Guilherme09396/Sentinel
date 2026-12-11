@@ -16,7 +16,10 @@ export async function firebaseAuth(request,body,{key,rate,issue,fetcher=(url,opt
  const diagnostic=(code,status=503)=>{console.warn('sentinel-auth',code);return err(status,'Serviço de autenticação indisponível. Tente novamente. ['+code+']');};
  async function call(method,data){
   phase=method;
-  const r=await fetcher('https://identitytoolkit.googleapis.com/v1/accounts:'+method+'?key='+encodeURIComponent(key),{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','X-Firebase-Locale':'pt-BR'},body:JSON.stringify(data)});
+  const r=await fetcher('https://identitytoolkit.googleapis.com/v1/accounts:'+method+'?key='+encodeURIComponent(key),{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json','X-Firebase-Locale':'pt-BR'},body:JSON.stringify(data)});
+  // Older Workers compatibility dates do not support redirect:"error".
+  // Never follow redirects with credentials or API keys.
+  if(r.status>=300&&r.status<400)throw new Error('Unexpected upstream redirect');
   const result=await r.json();
   return {ok:r.ok,status:r.status,data:result};
  }
