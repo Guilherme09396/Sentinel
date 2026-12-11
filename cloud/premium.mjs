@@ -34,7 +34,7 @@ export class Premium {
  device(r){return {id:r.id,owner:r.owner,camera:r.camera,name:r.name,iceServers:this.ice};}
  handle(req,body={}){const url=new URL(req.url),path=url.pathname.slice(5),method=req.method,post=method==='POST',a=this.auth(req),uid=a?.uid,auth=(req.headers.get('Authorization')||'').replace(/^Bearer /,'');
  if(!allowedOrigin(req)||(a&&post&&req.headers.get('Origin')!==url.origin))return err(403,'Origem inválida');if(!['GET','POST'].includes(method))return err(405,'Método inválido');
- if(path==='health'&&!post)return json(200,{ok:true,version:'0.6.2'});
+ if(path==='health'&&!post)return json(200,{ok:true,version:'0.7.0'});
  if(path==='account'&&!post)return a?json(200,{email:this.get('user:'+uid)?.email,uid}):err(401,'Entre na sua conta.');
  if(path==='logout'&&post){if(a)this.del('session:'+a.sid);return json(200,{ok:true},{'Set-Cookie':cookie('',0)});}
  if(path==='pair'&&post){if(!a)return err(401,'Entre na sua conta.');if(!this.rate('pair:'+uid,12,60000))return err(429,'Tente mais tarde.');const old=this.get('pairActive:'+uid);if(old&&this.get('pair:'+old)?.uid===uid)this.del('pair:'+old);let code;for(let i=0;i<8;i++){const candidate=pairCode();const existing=this.get('pair:'+candidate);if(!existing||existing.expires<=this.now()){code=candidate;break;}}if(!code)return err(503,'Não foi possível gerar o código. Tente novamente.');this.put('pair:'+code,{uid,sid:a.sid,expires:this.now()+300000});this.put('pairActive:'+uid,code);return json(200,{code,expiresIn:300});}

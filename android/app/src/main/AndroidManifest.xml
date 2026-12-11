@@ -8,9 +8,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-    <uses-feature android:name="android.hardware.camera.any" android:required="true"/>
-    <application android:label="Sentinel Camera" android:icon="@drawable/ic_sentinel" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
-        <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+    <uses-feature android:name="android.hardware.camera.any" android:required="false"/>
+    <application android:label="Sentinel" android:icon="@drawable/ic_sentinel" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
+        <activity android:name=".HomeActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+        <activity android:name=".MainActivity" android:exported="false"/>
+        <activity android:name=".ViewerActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"/>
         <service android:name=".CameraService" android:exported="false" android:foregroundServiceType="camera" android:stopWithTask="false"/>
     </application>
 </manifest>
