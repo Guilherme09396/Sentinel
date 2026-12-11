@@ -1,0 +1,15 @@
+data/
+*.tmp
+android/.gradle/
+android/local.properties
+android/app/build/
+__pycache__/
+*.apk
+*.jks
+*.keystore
+android/build/
+
+node_modules/
+.wrangler/
+.dev.vars*
+.env*

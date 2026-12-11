@@ -1,0 +1,56 @@
+name: Sentinel Android APK
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-apk.yml'
+permissions:
+  contents: read
+jobs:
+  assemble:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - name: Install Android SDK 35
+        shell: bash
+        run: |
+          sdkmanager --version
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+          cache-provider: basic
+      - name: Verify build environment
+        shell: bash
+        run: |
+          java -version
+          command -v sdkmanager
+          command -v gradle
+          gradle --version
+          test -f android/app/build.gradle
+          test -f android/settings.gradle
+      - name: Compile debug APK
+        run: gradle -p android :app:assembleDebug --no-daemon --stacktrace
+      - name: Prepare artifact
+        run: |
+          test -s android/app/build/outputs/apk/debug/app-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk Sentinel-Camera-v0.5.0-debug.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: Sentinel-Camera-v0.5.0-APK
+          path: Sentinel-Camera-v0.5.0-debug.apk
+          if-no-files-found: error
