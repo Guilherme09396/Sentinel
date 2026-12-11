@@ -42,13 +42,14 @@ public final class CameraService extends Service {
     private void setMediaEnabled(boolean enabled){if(mediaEnabled==enabled)return;mediaEnabled=enabled;if(track!=null)track.setEnabled(enabled);if(audioTrack!=null)audioTrack.setEnabled(enabled);}
     private void clearAuthorization(){synchronized(mediaLock){authorization.clear();setMediaEnabled(false);}}
     private void confirmAuthorization(long requestStarted,boolean hasViewers){synchronized(mediaLock){if(closing)return;authorization.confirm(requestStarted);setMediaEnabled(hasViewers&&authorization.valid(SystemClock.elapsedRealtime()));}}
-    private static class Peer { PeerConnection pc; boolean ready; long started=android.os.SystemClock.elapsedRealtime(); final List<IceCandidate> pending=new ArrayList<>(); }
+    private static class Peer { PeerConnection pc; RtpSender videoSender; int budget, budgetFps; boolean ready; long started=android.os.SystemClock.elapsedRealtime(); final List<IceCandidate> pending=new ArrayList<>(); }
     private final Map<Integer,Peer> peers=new HashMap<>();
     private String pair;
     private List<PeerConnection.IceServer> ice=new ArrayList<>();
     
     private String base,id,auth,camName;
-    private int height, failures;
+    private int height, failures, captureHeight, captureFps;
+    private boolean captureRunning=false;
 
     private static final String TAG="SentinelCamera";
     private boolean front;
@@ -99,7 +100,7 @@ public final class CameraService extends Service {
     @Override public int onStartCommand(Intent i,int flags,int startId){
         if(i!=null&&"STOP".equals(i.getAction())){stopSelf();return START_NOT_STICKY;}
         if(i==null){stopSelf();return START_NOT_STICKY;}if(running)return START_NOT_STICKY;
-        base=BuildConfig.SERVER_ORIGIN;pair=i.getStringExtra("pair");camName=i.getStringExtra("name");height=i.getIntExtra("height",720);front=i.getBooleanExtra("front",false);captureAudio=i.getBooleanExtra("audio",false);
+        base=BuildConfig.SERVER_ORIGIN;pair=i.getStringExtra("pair");camName=i.getStringExtra("name");height=i.getIntExtra("height",480);front=i.getBooleanExtra("front",false);captureAudio=i.getBooleanExtra("audio",false);
         if(captureAudio&&checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED){status="Falha: microfone não autorizado.";stopSelf();return START_NOT_STICKY;}audioActive=captureAudio;
         if(base==null||!base.startsWith("https://")){stopSelf();return START_NOT_STICKY;}
         NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Monitoramento ativo",NotificationManager.IMPORTANCE_LOW));
@@ -132,8 +133,37 @@ public final class CameraService extends Service {
         CameraEnumerator en=Camera2Enumerator.isSupported(this)?new Camera2Enumerator(this):new Camera1Enumerator(false);CameraVideoCapturer chosen=null;String chosenName=null;
         CameraVideoCapturer.CameraEventsHandler events=new CameraVideoCapturer.CameraEventsHandler(){public void onCameraError(String e){fail("Erro na câmera. Reinicie o monitoramento.");}public void onCameraDisconnected(){fail("Câmera desconectada.");}public void onCameraFreezed(String e){fail("Captura interrompida. Reinicie o monitoramento.");}public void onCameraOpening(String n){}public void onFirstFrameAvailable(){}public void onCameraClosed(){}};
         for(String n:en.getDeviceNames())if(en.isFrontFacing(n)==front){chosen=en.createCapturer(n,events);if(chosen!=null){chosenName=n;break;}}
-        if(chosen==null)throw new IOException("Câmera indisponível");capturer=chosen;source=factory.createVideoSource(false);texture=SurfaceTextureHelper.create("SentinelCapture",egl.getEglBaseContext());capturer.initialize(texture,this,orientedObserver(source.getCapturerObserver(),sensorOrientation(en,chosenName),front));capturer.startCapture((height*16/9+1)&~1,height,24);synchronized(mediaLock){track=factory.createVideoTrack("sentinel-video",source);track.setEnabled(false);if(captureAudio){audioSource=factory.createAudioSource(new MediaConstraints());audioTrack=factory.createAudioTrack("sentinel-audio",audioSource);audioTrack.setEnabled(false);}}
+        if(chosen==null)throw new IOException("Câmera indisponível");capturer=chosen;source=factory.createVideoSource(false);texture=SurfaceTextureHelper.create("SentinelCapture",egl.getEglBaseContext());capturer.initialize(texture,this,orientedObserver(source.getCapturerObserver(),sensorOrientation(en,chosenName),front));synchronized(mediaLock){track=factory.createVideoTrack("sentinel-video",source);track.setEnabled(false);if(captureAudio){audioSource=factory.createAudioSource(new MediaConstraints());audioTrack=factory.createAudioTrack("sentinel-audio",audioSource);audioTrack.setEnabled(false);}}
     }
+    // Only the serialized worker may start or stop the physical camera.
+    // The foreground service and authenticated heartbeat remain alive in standby.
+    void updateCapture(boolean needed) throws Exception {
+        if(!needed || closing){
+            if(captureRunning){capturer.stopCapture();captureRunning=false;}
+            return;
+        }
+        int thermal=Build.VERSION.SDK_INT>=29?getSystemService(PowerManager.class).getCurrentThermalStatus():0;
+        PowerPolicy.Profile profile=PowerPolicy.profile(height,thermal,captureRunning && captureFps==12);
+        if(!captureRunning){
+            capturer.startCapture(profile.width(),profile.height(),profile.fps());
+            captureRunning=true;
+        }else if(captureHeight!=profile.height() || captureFps!=profile.fps()){
+            capturer.changeCaptureFormat(profile.width(),profile.height(),profile.fps());
+        }
+        captureHeight=profile.height();captureFps=profile.fps();
+    }
+    void applyBudget(Peer p,int viewers){
+        if(!p.ready||p.videoSender==null)return;
+        int cap=PowerPolicy.bitrate(captureHeight,viewers);
+        if(p.budget==cap&&p.budgetFps==captureFps)return;
+        try{
+            RtpParameters params=p.videoSender.getParameters();
+            if(params.encodings.isEmpty())return;
+            for(RtpParameters.Encoding enc:params.encodings){enc.maxBitrateBps=cap;enc.maxFramerate=captureFps;}
+            if(p.videoSender.setParameters(params)){p.budget=cap;p.budgetFps=captureFps;}
+        }catch(RuntimeException ex){Log.w(TAG,"Limite de vídeo não suportado pelo dispositivo");}
+    }
+    void pauseCapture(){try{updateCapture(false);}catch(Exception e){Log.w(TAG,"Falha ao suspender captura",e);fail("Captura interrompida. Reinicie o monitoramento.");}}
     void createRoom() throws Exception {
         JSONObject stored=DeviceStore.read(this,base);
         JSONObject payload=new JSONObject().put("name",camName);
@@ -154,25 +184,30 @@ public final class CameraService extends Service {
             if(closing)return;
             JSONArray epochs=r.getJSONArray("epochs");Set<Integer> live=new HashSet<>();for(int j=0;j<epochs.length();j++)live.add(epochs.getInt(j));
             for(int e:new ArrayList<>(peers.keySet()))if(!live.contains(e))closePeer(e);
-            confirmAuthorization(requestedAt,!live.isEmpty());
+            // Close revoked peers first. Do not wake the sensor for an expired response.
+            boolean needed=!live.isEmpty() && SystemClock.elapsedRealtime()-requestedAt<15000;
+            if(!needed){clearAuthorization();updateCapture(false);}
+            else updateCapture(true);
+            confirmAuthorization(requestedAt,needed);
+            if(!needed && !live.isEmpty()){closeAll();schedulePoll(1000);return;}
             JSONArray events=r.getJSONArray("events");for(int j=0;j<events.length();j++){JSONObject ev=events.getJSONObject(j);try{event(ev);}catch(Exception ex){Log.e(TAG,"Falha ao processar sinal",ex);closePeer(ev.optInt("epoch",-1));}}
-            for(int e:live){Peer p=peers.get(e);if(p!=null&&!p.ready&&android.os.SystemClock.elapsedRealtime()-p.started>24000){closePeer(e);p=null;}if(p==null)makeOffer(e);}
-            setStatus("Câmera ativa · "+(captureAudio?(microphoneError?"falha no microfone · ":microphoneRecording?"microfone capturando · ":"microfone aguardando conexão · "):"sem áudio · ")+live.size()+" espectador(es) autorizado(s)");
+            for(int e:live){Peer p=peers.get(e);if(p!=null&&!p.ready&&android.os.SystemClock.elapsedRealtime()-p.started>24000){closePeer(e);p=null;}if(p==null)makeOffer(e);else applyBudget(p,live.size());}
+            setStatus(live.isEmpty()?"Em espera econômica · câmera física suspensa":"Câmera ativa · "+captureHeight+"p / "+captureFps+" fps · "+(captureAudio?(microphoneError?"falha no microfone · ":microphoneRecording?"microfone capturando · ":"microfone aguardando conexão · "):"sem áudio · ")+live.size()+" espectador(es) autorizado(s)");
             // Faster only during the first 12 seconds of an unresolved negotiation.
             for(Peer p:peers.values())if(!p.ready && SystemClock.elapsedRealtime()-p.started<12000){delay=1000;break;}
             failures=0;
         }catch(HttpError e){
-            delay=6000;clearAuthorization();closeAll();
+            delay=6000;clearAuthorization();closeAll();pauseCapture();
             if(e.code==403||e.code==404){fail("Sessão interrompida. Ative novamente com o mesmo vínculo.");return;}
             failures++;Log.w(TAG,"Sinalização HTTP "+e.code);setStatus("Sinalização instável · HTTP "+e.code+" · tentando recuperar");
-        }catch(Exception e){delay=6000;clearAuthorization();closeAll();failures++;Log.e(TAG,"Falha de sinalização",e);setStatus("Sinalização instável · "+message(e));}
+        }catch(Exception e){delay=6000;clearAuthorization();closeAll();pauseCapture();failures++;Log.e(TAG,"Falha de sinalização",e);setStatus("Sinalização instável · "+message(e));}
         schedulePoll(Math.min(15000,delay+failures*1000L));
     }
-    void event(JSONObject ev) throws Exception {int e=ev.getInt("epoch");String type=ev.getString("type");if(type.equals("left")){closePeer(e);return;}if(type.equals("joined")){makeOffer(e);return;}Peer p=peers.get(e);if(p==null)return;JSONObject data=ev.getJSONObject("data");if(type.equals("answer")){p.pc.setRemoteDescription(new Sdp(){@Override public void onSetSuccess(){queue(()->{if(peers.get(e)!=p)return;p.ready=true;for(IceCandidate c:p.pending)p.pc.addIceCandidate(c);p.pending.clear();});}@Override public void onSetFailure(String error){queue(()->{if(peers.get(e)==p)closePeer(e);});}},new SessionDescription(SessionDescription.Type.ANSWER,data.getString("sdp")));}else if(type.equals("ice")){IceCandidate c=new IceCandidate(data.optString("sdpMid",""),data.optInt("sdpMLineIndex",0),data.getString("candidate"));if(p.ready)p.pc.addIceCandidate(c);else if(p.pending.size()<128)p.pending.add(c);}}
+    void event(JSONObject ev) throws Exception {int e=ev.getInt("epoch");String type=ev.getString("type");if(type.equals("left")){closePeer(e);return;}if(type.equals("joined")){makeOffer(e);return;}Peer p=peers.get(e);if(p==null)return;JSONObject data=ev.getJSONObject("data");if(type.equals("answer")){p.pc.setRemoteDescription(new Sdp(){@Override public void onSetSuccess(){queue(()->{if(peers.get(e)!=p)return;p.ready=true;applyBudget(p,peers.size());for(IceCandidate c:p.pending)p.pc.addIceCandidate(c);p.pending.clear();});}@Override public void onSetFailure(String error){queue(()->{if(peers.get(e)==p)closePeer(e);});}},new SessionDescription(SessionDescription.Type.ANSWER,data.getString("sdp")));}else if(type.equals("ice")){IceCandidate c=new IceCandidate(data.optString("sdpMid",""),data.optInt("sdpMLineIndex",0),data.getString("candidate"));if(p.ready)p.pc.addIceCandidate(c);else if(p.pending.size()<128)p.pending.add(c);}}
     void queue(Runnable r){if(!closing)try{worker.execute(()->{if(!closing)try{r.run();}catch(RuntimeException ex){Log.e(TAG,"Falha em callback WebRTC",ex);}});}catch(RejectedExecutionException ignored){}}
-    void makeOffer(int e){closePeer(e);final Peer slot=new Peer();PeerConnection.RTCConfiguration cfg=new PeerConnection.RTCConfiguration(ice);cfg.sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN;
+    void makeOffer(int e){synchronized(mediaLock){if(!authorization.valid(SystemClock.elapsedRealtime())||!mediaEnabled)return;}closePeer(e);final Peer slot=new Peer();PeerConnection.RTCConfiguration cfg=new PeerConnection.RTCConfiguration(ice);cfg.sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN;
         PeerConnection p=factory.createPeerConnection(cfg,new PeerConnection.Observer(){public void onSignalingChange(PeerConnection.SignalingState s){}public void onIceConnectionChange(PeerConnection.IceConnectionState s){queue(()->{if(peers.get(e)==slot&&s==PeerConnection.IceConnectionState.FAILED)closePeer(e);});}public void onIceConnectionReceivingChange(boolean b){}public void onIceGatheringChange(PeerConnection.IceGatheringState s){}public void onIceCandidate(IceCandidate c){queue(()->{if(peers.get(e)!=slot)return;try{signal("ice",new JSONObject().put("candidate",c.sdp).put("sdpMid",c.sdpMid).put("sdpMLineIndex",c.sdpMLineIndex),e);}catch(Exception ex){closePeer(e);}});}public void onIceCandidatesRemoved(IceCandidate[] c){}public void onAddStream(MediaStream s){}public void onRemoveStream(MediaStream s){}public void onDataChannel(DataChannel d){}public void onRenegotiationNeeded(){}});
-        if(p==null)return;slot.pc=p;peers.put(e,slot);if(p.addTrack(track,Collections.singletonList("sentinel-stream"))==null){closePeer(e);return;}if(audioTrack!=null&&p.addTrack(audioTrack,Collections.singletonList("sentinel-stream"))==null){closePeer(e);return;}
+        if(p==null)return;slot.pc=p;peers.put(e,slot);slot.videoSender=p.addTrack(track,Collections.singletonList("sentinel-stream"));if(slot.videoSender==null){closePeer(e);return;}if(audioTrack!=null&&p.addTrack(audioTrack,Collections.singletonList("sentinel-stream"))==null){closePeer(e);return;}
         p.createOffer(new Sdp(){@Override public void onCreateSuccess(SessionDescription d){queue(()->{if(peers.get(e)!=slot)return;p.setLocalDescription(new Sdp(){@Override public void onSetSuccess(){queue(()->{if(peers.get(e)!=slot)return;try{signal("offer",new JSONObject().put("type","offer").put("sdp",d.description),e);}catch(Exception ex){closePeer(e);}});}@Override public void onSetFailure(String err){queue(()->{if(peers.get(e)==slot)closePeer(e);});}},d);});}@Override public void onCreateFailure(String error){queue(()->{if(peers.get(e)==slot)closePeer(e);});}},new MediaConstraints());
     }
     void signal(String type,JSONObject data,int e) throws Exception {if(closing||!peers.containsKey(e))return;request("signal","POST",new JSONObject().put("type",type).put("data",data).put("epoch",e),auth,id);}
@@ -182,5 +217,5 @@ public final class CameraService extends Service {
     void closePeer(int e){Peer old=peers.remove(e);if(old!=null){try{old.pc.close();}catch(RuntimeException ex){Log.e(TAG,"Falha ao fechar conexão",ex);}try{old.pc.dispose();}catch(RuntimeException ex){Log.e(TAG,"Falha ao liberar conexão",ex);}}}
     void closeAll(){for(int e:new ArrayList<>(peers.keySet()))closePeer(e);}
     @Override public void onTaskRemoved(Intent rootIntent){stopSelf();super.onTaskRemoved(rootIntent);}
-    @Override public void onDestroy(){closing=true;main.removeCallbacks(privacyWatch);clearAuthorization();if(orientationListener!=null){orientationListener.disable();orientationListener=null;}invite="";if(!status.startsWith("Falha")&&!status.startsWith("Erro")&&!status.startsWith("Sessão")&&!status.startsWith("Câmera desconectada")&&!status.startsWith("Captura interrompida"))status="Monitoramento encerrado";stopForeground(STOP_FOREGROUND_REMOVE);worker.execute(()->{try{closeAll();if(capturer!=null){try{capturer.stopCapture();}catch(Exception ignored){}capturer.dispose();}synchronized(mediaLock){if(track!=null){track.dispose();track=null;}if(audioTrack!=null){audioTrack.dispose();audioTrack=null;}if(audioSource!=null){audioSource.dispose();audioSource=null;}}if(source!=null)source.dispose();if(texture!=null)texture.dispose();if(factory!=null)factory.dispose();if(egl!=null)egl.release();if(auth!=null&&id!=null)try{request("leave","POST",new JSONObject(),auth,id);}catch(Exception ignored){}}finally{if(wake!=null&&wake.isHeld())wake.release();audioActive=false;running=false;}});worker.shutdown();super.onDestroy();}
+    @Override public void onDestroy(){closing=true;main.removeCallbacks(privacyWatch);clearAuthorization();if(orientationListener!=null){orientationListener.disable();orientationListener=null;}invite="";if(!status.startsWith("Falha")&&!status.startsWith("Erro")&&!status.startsWith("Sessão")&&!status.startsWith("Câmera desconectada")&&!status.startsWith("Captura interrompida"))status="Monitoramento encerrado";stopForeground(STOP_FOREGROUND_REMOVE);worker.execute(()->{try{closeAll();if(capturer!=null){if(captureRunning)try{capturer.stopCapture();}catch(Exception ignored){}captureRunning=false;capturer.dispose();}synchronized(mediaLock){if(track!=null){track.dispose();track=null;}if(audioTrack!=null){audioTrack.dispose();audioTrack=null;}if(audioSource!=null){audioSource.dispose();audioSource=null;}}if(source!=null)source.dispose();if(texture!=null)texture.dispose();if(factory!=null)factory.dispose();if(egl!=null)egl.release();if(auth!=null&&id!=null)try{request("leave","POST",new JSONObject(),auth,id);}catch(Exception ignored){}}finally{if(wake!=null&&wake.isHeld())wake.release();audioActive=false;running=false;}});worker.shutdown();super.onDestroy();}
 }

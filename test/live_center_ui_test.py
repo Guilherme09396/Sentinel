@@ -19,6 +19,9 @@ with sync_playwright() as p:
     assert page.evaluate("JSON.stringify([...sessions.keys()])===JSON.stringify(beforeFocus)&&calls.filter(x=>x[0]==='/api/join').length===beforeJoins")
     page.click('#wall-focus-back');assert page.locator('.wall-tile:visible').count()==4
     page.keyboard.press('Escape');assert not page.locator('body').evaluate("e=>e.classList.contains('wall-expanded')")
+    # Efficiency: focus preserves selected stream while releasing other leases.
+    page.click('#wall-eco');page.locator('.wall-screen').nth(0).click();page.wait_for_function('sessions.size===1');assert page.locator('.wall-tile:visible').count()==1
+    page.click('#wall-focus-back');page.wait_for_function('sessions.size===4');page.keyboard.press('Escape');page.click('#wall-eco')
     page.click('#wall-one');assert page.locator('#wall-grid').get_attribute('data-columns')=='1';assert page.evaluate("JSON.parse(localStorage.getItem('sentinel.wall.owner')).columns===1")
     page.click('#wall-two');assert page.locator('#wall-grid').get_attribute('data-columns')=='2'
     assert page.evaluate("negotiationDelay(3000,1000,false,1001)===1000&&negotiationDelay(3000,1000,true,1001)===3000&&negotiationDelay(3000,1000,false,13000)===3000&&negotiationDelay(4000,0,false,13000)===4000")

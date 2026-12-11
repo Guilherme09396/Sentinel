@@ -28,4 +28,16 @@ test('live center: four rooms have independent viewer credentials and revocation
  const first=rooms[0];await s.call('members',{id:first.d.id,cookie:a,body:{action:'remove',uid:'b'}});assert.equal((await s.call('poll',{id:first.d.id,cookie:b,auth:first.v.viewer})).status,403);for(const {d,v} of rooms.slice(1))assert.equal((await s.call('poll',{id:d.id,cookie:b,auth:v.viewer})).status,200);
 });
 
-test('studio: faster idle camera discovery preserves authorized polling and revocation',async()=>{const s=setup(),a=await s.login('a'),b=await s.login('b'),d=await camera(s,a);assert.equal((await s.call('poll',{id:d.id,auth:d.camera})).data.pollAfterMs,4000);await grant(s,a,d.id,'b');const v=(await join(s,b,d.id)).data;const p=await s.call('poll',{id:d.id,auth:d.camera});assert.equal(p.data.pollAfterMs,3000);assert.ok(p.data.events.some(e=>e.type==='joined'));assert.equal((await s.call('poll',{id:d.id,cookie:b,auth:v.viewer})).data.pollAfterMs,3000);await s.call('members',{id:d.id,cookie:a,body:{action:'remove',uid:'b'}});assert.equal((await s.call('poll',{id:d.id,cookie:b,auth:v.viewer})).status,403);assert.equal((await s.call('poll',{id:d.id,auth:d.camera})).data.pollAfterMs,4000)});
+test('studio: faster idle camera discovery preserves authorized polling and revocation',async()=>{const s=setup(),a=await s.login('a'),b=await s.login('b'),d=await camera(s,a);assert.equal((await s.call('poll',{id:d.id,auth:d.camera})).data.pollAfterMs,6000);await grant(s,a,d.id,'b');const v=(await join(s,b,d.id)).data;const p=await s.call('poll',{id:d.id,auth:d.camera});assert.equal(p.data.pollAfterMs,3000);assert.ok(p.data.events.some(e=>e.type==='joined'));assert.equal((await s.call('poll',{id:d.id,cookie:b,auth:v.viewer})).data.pollAfterMs,3000);await s.call('members',{id:d.id,cookie:a,body:{action:'remove',uid:'b'}});assert.equal((await s.call('poll',{id:d.id,cookie:b,auth:v.viewer})).status,403);assert.equal((await s.call('poll',{id:d.id,auth:d.camera})).data.pollAfterMs,6000)});
+
+test('efficiency: activity is owner-only, includes no tokens, audit is bounded and revocation recorded',async()=>{
+ const s=setup(),a=await s.login('a'),b=await s.login('b'),d=await camera(s,a);
+ await grant(s,a,d.id,'b');const v=(await join(s,b,d.id)).data;
+ for(const args of [{cookie:b},{auth:d.camera},{auth:d.owner},{}])assert.equal((await s.call('activity',{id:d.id,...args})).status,403);
+ let activity=(await s.call('activity',{id:d.id,cookie:a})).data;
+ assert.equal(activity.active.length,1);assert.equal(activity.history[0].kind,'join');assert.ok(!JSON.stringify(activity).includes(v.viewer));assert.ok(!JSON.stringify(activity).includes(d.camera));
+ await s.call('members',{id:d.id,cookie:a,body:{action:'remove',uid:'b'}});
+ activity=(await s.call('activity',{id:d.id,cookie:a})).data;assert.equal(activity.active.length,0);assert.equal(activity.history[0].kind,'leave');
+ for(let i=0;i<28;i++){const j=await join(s,a,d.id);assert.equal(j.status,200);await s.call('leave',{id:d.id,cookie:a,auth:j.data.viewer,body:{}});}
+ activity=(await s.call('activity',{id:d.id,cookie:a})).data;assert.equal(activity.history.length,50);assert.equal(activity.active.length,0);
+});
