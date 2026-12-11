@@ -6,3 +6,21 @@ test('Firebase refuses unverified, disabled and mismatched accounts',async()=>{f
 test('Firebase signup and resend send verification but never create session',async()=>{for(const a of ['signup','resend']){const s=setup({verified:false});assert.equal((await s.run(a)).status,200);assert.equal(s.calls.at(-1).data.requestType,'VERIFY_EMAIL');assert.equal(s.issued,null)}});
 test('Firebase reset sends recovery email without issuing a session',async()=>{const s=setup();assert.equal((await s.run('reset',{email})).status,200);assert.deepEqual(s.calls[0].data,{requestType:'PASSWORD_RESET',email});assert.equal(s.issued,null)});
 test('Firebase blocks cross origin, missing config, abuse and obsolete OTP',async()=>{const s=setup();assert.equal((await s.run('login',{email,password},true)).status,403);assert.equal((await s.run('signup',{email,password:'short'})).status,400);assert.equal((await s.run('verify')).status,404);assert.equal((await setup({allow:false}).run('login')).status,429);assert.equal((await setup({key:''}).run('login')).status,503);assert.equal((await setup({fail:true}).run('login')).status,503);assert.equal(s.calls.length,0)});
+
+test('Runtime fetch retains global receiver and does not leak secrets in diagnostics',async()=>{
+ const original=globalThis.fetch;
+ try{
+  globalThis.fetch=async function(url){assert.equal(this,globalThis);return Response.json(url.includes('accounts:lookup')?{users:[{localId:'uid',email,emailVerified:true}]}:{idToken:'private-token',localId:'uid'});};
+  const request=new Request(origin+'/api/auth/login',{method:'POST',headers:{Origin:origin}});
+  const params={key:'test-key-123456789012345',rate:()=>true,issue:()=>Response.json({ok:true})};
+  assert.equal((await firebaseAuth(request,{email,password},params)).status,200);
+  const failure=await firebaseAuth(request,{email,password},{...params,issue:()=>{throw Error('private-token '+password)}});
+  assert.equal(failure.status,503);const msg=await failure.text();assert.match(msg,/AUTH-SESSION/);assert.ok(!msg.includes(password)&&!msg.includes('private-token'));
+ }finally{globalThis.fetch=original;}
+});
+test('Provider errors distinguish configuration, upstream outage and bad credentials',async()=>{
+ const request=new Request(origin+'/api/auth/login',{method:'POST',headers:{Origin:origin}});
+ for(const [status,message,expected,code] of [[400,'OPERATION_NOT_ALLOWED',503,'AUTH-CONFIG'],[403,'blocked',503,'AUTH-PROVIDER'],[500,'internal',503,'AUTH-PROVIDER'],[400,'INVALID_LOGIN_CREDENTIALS',401,'E-mail ou senha'],[400,'TOO_MANY_ATTEMPTS_TRY_LATER',429,'Muitas tentativas']]){
+  const result=await firebaseAuth(request,{email,password},{key:'test-key-123456789012345',rate:()=>true,issue:()=>{throw Error('must not issue')},fetcher:async()=>Response.json({error:{message}},{status})});assert.equal(result.status,expected);assert.ok((await result.text()).includes(code));
+ }
+});
