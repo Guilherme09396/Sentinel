@@ -216,7 +216,7 @@ public final class CameraService extends Service {
             // Close revoked peers first. Do not wake the sensor for an expired response.
             boolean needed=!live.isEmpty() && SystemClock.elapsedRealtime()-requestedAt<15000;
             VigiaDetector g=vigia;boolean guardOn=false;JSONObject guard=r.optJSONObject("guard");
-            if(g!=null){String epoch=guard!=null&&guard.optBoolean("armed",false)?guard.optString("epoch",""):"";g.setCommand(epoch.isEmpty()?null:epoch,requestedAt);guardOn=g.armed();}
+            if(g!=null){String epoch=guard!=null&&guard.optBoolean("armed",false)?guard.optString("epoch",""):"";g.setCommand(epoch.isEmpty()?null:epoch,requestedAt,guard!=null&&guard.optBoolean("motionEnabled",false));guardOn=g.armed();}
             int thermal=Build.VERSION.SDK_INT>=29?getSystemService(PowerManager.class).getCurrentThermalStatus():0;
             vigiaThermal=thermal>=PowerManager.THERMAL_STATUS_SEVERE;
             if(guardOn&&vigiaThermal)g.thermal();
@@ -226,7 +226,7 @@ public final class CameraService extends Service {
             if(!needed && !live.isEmpty()){closeAll();schedulePoll(1000);return;}
             JSONArray events=r.getJSONArray("events");for(int j=0;j<events.length();j++){JSONObject ev=events.getJSONObject(j);try{event(ev);}catch(Exception ex){Log.e(TAG,"Falha ao processar sinal",ex);closePeer(ev.optInt("epoch",-1));}}
             for(int e:live){Peer p=peers.get(e);if(p!=null&&!p.ready&&android.os.SystemClock.elapsedRealtime()-p.started>24000){closePeer(e);p=null;}if(p==null)makeOffer(e);else applyBudget(p,live.size());}
-            if(g!=null&&guardOn){VigiaDetector.Report report=g.take();if(report!=null){try{JSONObject payload=new JSONObject().put("epoch",report.epoch).put("state",report.state);if("ok".equals(report.state))payload.put("count",report.count);request("guard-report","POST",payload,auth,id);}catch(Exception e){Log.w(TAG,"Relatório Vigia não confirmado");}}}
+            if(g!=null&&guardOn){VigiaDetector.Report report=g.take();if(report!=null){try{JSONObject payload=new JSONObject().put("epoch",report.epoch).put("state",report.state);if("ok".equals(report.state)){payload.put("count",report.count);if(report.motion!=null)payload.put("motion",report.motion);}request("guard-report","POST",payload,auth,id);}catch(Exception e){Log.w(TAG,"Relatório Vigia não confirmado");}}}
             setStatus(live.isEmpty()?(guardOn?(vigiaThermal?"Vigia pausado · aquecimento":"Vigia armado · consulte o estado da análise no painel") : "Em espera econômica · câmera física suspensa"):"Câmera ativa · "+captureHeight+"p / "+captureFps+" fps · "+microphoneStatus()+" · "+live.size()+" espectador(es) autorizado(s)");
             // Faster only during the first 20 seconds of an unresolved negotiation.
             for(Peer p:peers.values())if(!p.connected && SystemClock.elapsedRealtime()-p.started<20000){delay=1000;break;}

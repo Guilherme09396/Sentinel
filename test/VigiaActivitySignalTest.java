@@ -1,0 +1,3 @@
+package br.sentinel.camera;
+import java.util.Arrays;
+class VigiaActivitySignalTest {public static void main(String[] args){int[] base=new int[100],moving=new int[100],dark=new int[100],light=new int[100];Arrays.fill(base,100);Arrays.fill(moving,100);Arrays.fill(moving,0,25,160);Arrays.fill(light,160);assert VigiaActivitySignal.assess(dark,base,2).uncertain;assert !VigiaActivitySignal.assess(base,base,2).motion;assert !VigiaActivitySignal.assess(light,base,2).motion;assert VigiaActivitySignal.assess(moving,base,2).motion;assert !VigiaActivitySignal.assess(moving,base,1).motion;assert VigiaActivitySignal.assess(moving,null,2).motion==null;System.out.println("6 verificações Java aprovadas");}}
