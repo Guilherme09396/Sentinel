@@ -28,7 +28,7 @@ public final class HomeActivity extends Activity {
         deviceStatus=text("",13,MINT,true);add(root,deviceStatus,20);
         role(root,"01  /  MONITORAMENTO","Usar como câmera","Transforme este aparelho em uma câmera vinculada. Continue monitorando com a tela bloqueada.","Configurar câmera",0xff142b27,0xff31584a,MainActivity.class);
         role(root,"02  /  CENTRAL PRIVADA","Usar como espectador","Entre na sua conta, veja suas câmeras e gerencie quem pode assistir.","Minhas câmeras",0xff172633,0xff31495d,ViewerActivity.class);
-        add(root,text("Acesso autenticado · Vídeo criptografado\nSomente ambientes autorizados · v0.7.0 Unified",12,MUTED,false),24);
+        add(root,text("Acesso autenticado · Vídeo criptografado\nSomente ambientes autorizados · v0.7.1 Unified",12,MUTED,false),24);
     }
     @Override public void onResume(){super.onResume();deviceStatus.setText(CameraService.running?"●  Câmera deste aparelho em funcionamento":DeviceStore.linked(this,BuildConfig.SERVER_ORIGIN)?"◈  Este aparelho está vinculado":"○  Nenhuma câmera nativa vinculada");}
 }
