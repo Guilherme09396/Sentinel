@@ -27,7 +27,7 @@ public final class ViewerActivity extends Activity {
     static boolean trusted(Uri u){return u!=null&&TrustedOrigin.matches(BuildConfig.SERVER_ORIGIN,u.toString());}
     int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     void fail(String text){message.setText(text);message.setVisibility(View.VISIBLE);progress.setVisibility(View.GONE);}
-    @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    @Override public void onCreate(Bundle state){super.onCreate(state);setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         frame=new FrameLayout(this);frame.setBackgroundColor(BG);content=new LinearLayout(this);content.setOrientation(1);frame.addView(content,new FrameLayout.LayoutParams(-1,-1));setContentView(frame);
         frame.setOnApplyWindowInsetsListener((v,i)->{content.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});frame.requestApplyInsets();
         LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setPadding(dp(8),dp(2),dp(8),dp(2));
@@ -62,6 +62,6 @@ public final class ViewerActivity extends Activity {
     void leave(){if(closing)return;new AlertDialog.Builder(this).setTitle("Voltar aos modos?").setMessage("A visualização atual será encerrada. Seu login e os vínculos permanecem.").setNegativeButton("Continuar",null).setPositiveButton("Voltar",(d,w)->{closing=true;if(web!=null&&trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("(window.sentinelViewerClose?.(),true)",result->{if(!isFinishing())finish();});else finish();new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->{if(!isFinishing())finish();},800);}).show();}
     @Override public void onBackPressed(){if(custom!=null){hideFull();return;}if(web!=null&&trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("window.sentinelViewerBack?.() || false",r->{if(!"true".equals(r)&&!isFinishing())leave();});else leave();}
     @Override protected void onPause(){if(web!=null){if(trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("window.sentinelViewerClose?.()",null);web.onPause();CookieManager.getInstance().flush();}super.onPause();}
-    @Override protected void onResume(){super.onResume();if(web!=null)web.onResume();}
+    @Override protected void onResume(){super.onResume();if(web!=null){web.onResume();if(trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("window.sentinelViewerResume?.()",null);}}
     @Override protected void onDestroy(){if(custom!=null)hideFull();if(web!=null){content.removeView(web);web.stopLoading();web.destroy();web=null;}super.onDestroy();}
 }

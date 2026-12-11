@@ -10,6 +10,7 @@ import android.hardware.SensorManager;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraCharacteristics;
 import org.webrtc.*;
+import org.webrtc.audio.JavaAudioDeviceModule;
 import org.json.*;
 import java.io.*;
 import java.net.*;
@@ -33,6 +34,7 @@ public final class CameraService extends Service {
     private AudioSource audioSource;
     private AudioTrack audioTrack;
     private boolean captureAudio, mediaEnabled;
+    private volatile boolean microphoneError=false, microphoneRecording=false;
     // Independent of the network worker: stop sending media if authorization becomes stale.
     private final Object mediaLock=new Object();
     private final AuthorizationLease authorization=new AuthorizationLease(15000);
@@ -111,9 +113,22 @@ public final class CameraService extends Service {
     void setStatus(String s){if(closing||s.equals(status))return;status=s;main.post(()->{if(!closing&&running)getSystemService(NotificationManager.class).notify(1,notification());});}
     void fail(String s){if(closing)return;status=s;main.post(()->stopSelf());}
     String message(Exception e){return e instanceof java.net.UnknownHostException?"Servidor não localizado. Confira o endereço HTTPS e a internet.":e instanceof HttpError?e.getMessage():e.getClass().getSimpleName();}
+    void audioFailure(String stage){if(!captureAudio||closing)return;microphoneError=true;Log.w(TAG,"Falha de microfone: "+stage);setStatus("Microfone indisponível · verifique permissões e reinicie a captura");}
     void initCapture() throws Exception {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(this).createInitializationOptions());egl=EglBase.create();
-        factory=PeerConnectionFactory.builder().setVideoEncoderFactory(new SoftwareVideoEncoderFactory()).setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext())).createPeerConnectionFactory();
+        JavaAudioDeviceModule adm=JavaAudioDeviceModule.builder(this)
+            .setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+            .setUseHardwareAcousticEchoCanceler(false).setUseHardwareNoiseSuppressor(false)
+            .setAudioRecordStateCallback(new JavaAudioDeviceModule.AudioRecordStateCallback(){
+                public void onWebRtcAudioRecordStart(){microphoneRecording=true;microphoneError=false;}
+                public void onWebRtcAudioRecordStop(){microphoneRecording=false;}
+            })
+            .setAudioRecordErrorCallback(new JavaAudioDeviceModule.AudioRecordErrorCallback(){
+                public void onWebRtcAudioRecordInitError(String error){audioFailure("init");}
+                public void onWebRtcAudioRecordStartError(JavaAudioDeviceModule.AudioRecordStartErrorCode code,String error){audioFailure("start");}
+                public void onWebRtcAudioRecordError(String error){audioFailure("record");}
+            }).createAudioDeviceModule();
+        try{factory=PeerConnectionFactory.builder().setAudioDeviceModule(adm).setVideoEncoderFactory(new SoftwareVideoEncoderFactory()).setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext())).createPeerConnectionFactory();}finally{adm.release();}
         CameraEnumerator en=Camera2Enumerator.isSupported(this)?new Camera2Enumerator(this):new Camera1Enumerator(false);CameraVideoCapturer chosen=null;String chosenName=null;
         CameraVideoCapturer.CameraEventsHandler events=new CameraVideoCapturer.CameraEventsHandler(){public void onCameraError(String e){fail("Erro na câmera. Reinicie o monitoramento.");}public void onCameraDisconnected(){fail("Câmera desconectada.");}public void onCameraFreezed(String e){fail("Captura interrompida. Reinicie o monitoramento.");}public void onCameraOpening(String n){}public void onFirstFrameAvailable(){}public void onCameraClosed(){}};
         for(String n:en.getDeviceNames())if(en.isFrontFacing(n)==front){chosen=en.createCapturer(n,events);if(chosen!=null){chosenName=n;break;}}
@@ -142,7 +157,7 @@ public final class CameraService extends Service {
             confirmAuthorization(requestedAt,!live.isEmpty());
             JSONArray events=r.getJSONArray("events");for(int j=0;j<events.length();j++){JSONObject ev=events.getJSONObject(j);try{event(ev);}catch(Exception ex){Log.e(TAG,"Falha ao processar sinal",ex);closePeer(ev.optInt("epoch",-1));}}
             for(int e:live){Peer p=peers.get(e);if(p!=null&&!p.ready&&android.os.SystemClock.elapsedRealtime()-p.started>24000){closePeer(e);p=null;}if(p==null)makeOffer(e);}
-            setStatus("Câmera ativa · "+(captureAudio?"áudio habilitado · ":"sem áudio · ")+live.size()+" espectador(es) autorizado(s)");
+            setStatus("Câmera ativa · "+(captureAudio?(microphoneError?"falha no microfone · ":microphoneRecording?"microfone capturando · ":"microfone aguardando conexão · "):"sem áudio · ")+live.size()+" espectador(es) autorizado(s)");
             failures=0;
         }catch(HttpError e){
             clearAuthorization();closeAll();
