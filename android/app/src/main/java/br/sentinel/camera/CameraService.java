@@ -35,6 +35,23 @@ public final class CameraService extends Service {
     private AudioTrack audioTrack;
     private boolean captureAudio, mediaEnabled;
     private volatile boolean microphoneError=false, microphoneRecording=false;
+    private volatile long lastSampleAt=0;
+    private volatile int microphonePeak=0;
+    // Only an aggregate peak is retained locally; no PCM is saved or logged.
+    void inspectAudio(org.webrtc.audio.JavaAudioDeviceModule.AudioSamples samples){
+        long now=SystemClock.elapsedRealtime();if(now-lastSampleAt<500||closing)return;
+        if(samples.getAudioFormat()!=android.media.AudioFormat.ENCODING_PCM_16BIT)return;
+        byte[] data=samples.getData();int peak=0;
+        for(int i=0;i+1<data.length;i+=2){int value=(short)((data[i]&255)|(data[i+1]<<8));peak=Math.max(peak,Math.abs(value));}
+        microphonePeak=peak;lastSampleAt=now;
+    }
+    String microphoneStatus(){
+        if(!captureAudio)return "sem áudio";
+        if(microphoneError)return "falha no microfone";
+        if(!microphoneRecording)return "microfone aguardando conexão";
+        if(SystemClock.elapsedRealtime()-lastSampleAt>3000||lastSampleAt==0)return "microfone iniciado · aguardando amostras";
+        return microphonePeak>=32?"microfone capturando som":"microfone sem som detectável";
+    }
     // Independent of the network worker: stop sending media if authorization becomes stale.
     private final Object mediaLock=new Object();
     private final AuthorizationLease authorization=new AuthorizationLease(15000);
@@ -117,23 +134,30 @@ public final class CameraService extends Service {
     void audioFailure(String stage){if(!captureAudio||closing)return;microphoneError=true;Log.w(TAG,"Falha de microfone: "+stage);setStatus("Microfone indisponível · verifique permissões e reinicie a captura");}
     void initCapture() throws Exception {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(this).createInitializationOptions());egl=EglBase.create();
-        JavaAudioDeviceModule adm=JavaAudioDeviceModule.builder(this)
+        JavaAudioDeviceModule.Builder audioBuilder=JavaAudioDeviceModule.builder(this)
             .setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
             .setUseHardwareAcousticEchoCanceler(false).setUseHardwareNoiseSuppressor(false)
             .setAudioRecordStateCallback(new JavaAudioDeviceModule.AudioRecordStateCallback(){
                 public void onWebRtcAudioRecordStart(){microphoneRecording=true;microphoneError=false;}
-                public void onWebRtcAudioRecordStop(){microphoneRecording=false;}
+                public void onWebRtcAudioRecordStop(){microphoneRecording=false;lastSampleAt=0;microphonePeak=0;}
             })
             .setAudioRecordErrorCallback(new JavaAudioDeviceModule.AudioRecordErrorCallback(){
                 public void onWebRtcAudioRecordInitError(String error){audioFailure("init");}
                 public void onWebRtcAudioRecordStartError(JavaAudioDeviceModule.AudioRecordStartErrorCode code,String error){audioFailure("start");}
                 public void onWebRtcAudioRecordError(String error){audioFailure("record");}
-            }).createAudioDeviceModule();
+            });
+        if(captureAudio)audioBuilder.setSamplesReadyCallback(this::inspectAudio);
+        JavaAudioDeviceModule adm=audioBuilder.createAudioDeviceModule();
+        adm.setMicrophoneMute(!captureAudio);
         try{factory=PeerConnectionFactory.builder().setAudioDeviceModule(adm).setVideoEncoderFactory(new SoftwareVideoEncoderFactory()).setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext())).createPeerConnectionFactory();}finally{adm.release();}
         CameraEnumerator en=Camera2Enumerator.isSupported(this)?new Camera2Enumerator(this):new Camera1Enumerator(false);CameraVideoCapturer chosen=null;String chosenName=null;
         CameraVideoCapturer.CameraEventsHandler events=new CameraVideoCapturer.CameraEventsHandler(){public void onCameraError(String e){fail("Erro na câmera. Reinicie o monitoramento.");}public void onCameraDisconnected(){fail("Câmera desconectada.");}public void onCameraFreezed(String e){fail("Captura interrompida. Reinicie o monitoramento.");}public void onCameraOpening(String n){}public void onFirstFrameAvailable(){}public void onCameraClosed(){}};
         for(String n:en.getDeviceNames())if(en.isFrontFacing(n)==front){chosen=en.createCapturer(n,events);if(chosen!=null){chosenName=n;break;}}
-        if(chosen==null)throw new IOException("Câmera indisponível");capturer=chosen;source=factory.createVideoSource(false);texture=SurfaceTextureHelper.create("SentinelCapture",egl.getEglBaseContext());capturer.initialize(texture,this,orientedObserver(source.getCapturerObserver(),sensorOrientation(en,chosenName),front));synchronized(mediaLock){track=factory.createVideoTrack("sentinel-video",source);track.setEnabled(false);if(captureAudio){audioSource=factory.createAudioSource(new MediaConstraints());audioTrack=factory.createAudioTrack("sentinel-audio",audioSource);audioTrack.setEnabled(false);}}
+        if(chosen==null)throw new IOException("Câmera indisponível");capturer=chosen;source=factory.createVideoSource(false);texture=SurfaceTextureHelper.create("SentinelCapture",egl.getEglBaseContext());capturer.initialize(texture,this,orientedObserver(source.getCapturerObserver(),sensorOrientation(en,chosenName),front));synchronized(mediaLock){track=factory.createVideoTrack("sentinel-video",source);track.setEnabled(false);if(captureAudio){MediaConstraints audioConstraints=new MediaConstraints();
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googEchoCancellation","false"));
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googNoiseSuppression","false"));
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googAutoGainControl","false"));
+            audioSource=factory.createAudioSource(audioConstraints);audioTrack=factory.createAudioTrack("sentinel-audio",audioSource);audioTrack.setEnabled(false);}}
     }
     // Only the serialized worker may start or stop the physical camera.
     // The foreground service and authenticated heartbeat remain alive in standby.
@@ -192,7 +216,7 @@ public final class CameraService extends Service {
             if(!needed && !live.isEmpty()){closeAll();schedulePoll(1000);return;}
             JSONArray events=r.getJSONArray("events");for(int j=0;j<events.length();j++){JSONObject ev=events.getJSONObject(j);try{event(ev);}catch(Exception ex){Log.e(TAG,"Falha ao processar sinal",ex);closePeer(ev.optInt("epoch",-1));}}
             for(int e:live){Peer p=peers.get(e);if(p!=null&&!p.ready&&android.os.SystemClock.elapsedRealtime()-p.started>24000){closePeer(e);p=null;}if(p==null)makeOffer(e);else applyBudget(p,live.size());}
-            setStatus(live.isEmpty()?"Em espera econômica · câmera física suspensa":"Câmera ativa · "+captureHeight+"p / "+captureFps+" fps · "+(captureAudio?(microphoneError?"falha no microfone · ":microphoneRecording?"microfone capturando · ":"microfone aguardando conexão · "):"sem áudio · ")+live.size()+" espectador(es) autorizado(s)");
+            setStatus(live.isEmpty()?"Em espera econômica · câmera física suspensa":"Câmera ativa · "+captureHeight+"p / "+captureFps+" fps · "+microphoneStatus()+" · "+live.size()+" espectador(es) autorizado(s)");
             // Faster only during the first 12 seconds of an unresolved negotiation.
             for(Peer p:peers.values())if(!p.ready && SystemClock.elapsedRealtime()-p.started<12000){delay=1000;break;}
             failures=0;
@@ -207,7 +231,7 @@ public final class CameraService extends Service {
     void queue(Runnable r){if(!closing)try{worker.execute(()->{if(!closing)try{r.run();}catch(RuntimeException ex){Log.e(TAG,"Falha em callback WebRTC",ex);}});}catch(RejectedExecutionException ignored){}}
     void makeOffer(int e){synchronized(mediaLock){if(!authorization.valid(SystemClock.elapsedRealtime())||!mediaEnabled)return;}closePeer(e);final Peer slot=new Peer();PeerConnection.RTCConfiguration cfg=new PeerConnection.RTCConfiguration(ice);cfg.sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN;
         PeerConnection p=factory.createPeerConnection(cfg,new PeerConnection.Observer(){public void onSignalingChange(PeerConnection.SignalingState s){}public void onIceConnectionChange(PeerConnection.IceConnectionState s){queue(()->{if(peers.get(e)==slot&&s==PeerConnection.IceConnectionState.FAILED)closePeer(e);});}public void onIceConnectionReceivingChange(boolean b){}public void onIceGatheringChange(PeerConnection.IceGatheringState s){}public void onIceCandidate(IceCandidate c){queue(()->{if(peers.get(e)!=slot)return;try{signal("ice",new JSONObject().put("candidate",c.sdp).put("sdpMid",c.sdpMid).put("sdpMLineIndex",c.sdpMLineIndex),e);}catch(Exception ex){closePeer(e);}});}public void onIceCandidatesRemoved(IceCandidate[] c){}public void onAddStream(MediaStream s){}public void onRemoveStream(MediaStream s){}public void onDataChannel(DataChannel d){}public void onRenegotiationNeeded(){}});
-        if(p==null)return;slot.pc=p;peers.put(e,slot);slot.videoSender=p.addTrack(track,Collections.singletonList("sentinel-stream"));if(slot.videoSender==null){closePeer(e);return;}if(audioTrack!=null&&p.addTrack(audioTrack,Collections.singletonList("sentinel-stream"))==null){closePeer(e);return;}
+        if(p==null)return;slot.pc=p;peers.put(e,slot);p.setAudioPlayout(false);p.setAudioRecording(captureAudio);slot.videoSender=p.addTrack(track,Collections.singletonList("sentinel-stream"));if(slot.videoSender==null){closePeer(e);return;}if(audioTrack!=null&&p.addTrack(audioTrack,Collections.singletonList("sentinel-stream"))==null){closePeer(e);return;}
         p.createOffer(new Sdp(){@Override public void onCreateSuccess(SessionDescription d){queue(()->{if(peers.get(e)!=slot)return;p.setLocalDescription(new Sdp(){@Override public void onSetSuccess(){queue(()->{if(peers.get(e)!=slot)return;try{signal("offer",new JSONObject().put("type","offer").put("sdp",d.description),e);}catch(Exception ex){closePeer(e);}});}@Override public void onSetFailure(String err){queue(()->{if(peers.get(e)==slot)closePeer(e);});}},d);});}@Override public void onCreateFailure(String error){queue(()->{if(peers.get(e)==slot)closePeer(e);});}},new MediaConstraints());
     }
     void signal(String type,JSONObject data,int e) throws Exception {if(closing||!peers.containsKey(e))return;request("signal","POST",new JSONObject().put("type",type).put("data",data).put("epoch",e),auth,id);}

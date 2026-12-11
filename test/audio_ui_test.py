@@ -18,9 +18,14 @@ with sync_playwright() as p:
     assert page.locator('#audio-status').text_content()=='Áudio ambiente ativado'
     page.evaluate("document.querySelector('#immersive-sound').click()")
     assert page.evaluate("document.querySelector('#remote-video').muted")
+    # An explicit audio-only output can be used if the video element is silent.
+    page.evaluate("document.querySelector('#audio-fallback').click()")
+    page.wait_for_function("document.querySelector('#remote-audio').srcObject?.getAudioTracks().length===1")
+    assert page.evaluate("document.querySelector('#remote-video').muted")
     page.evaluate('active.checkedAt=performance.now()-16000')
     page.wait_for_function("document.querySelector('#remote-video').srcObject===null")
     assert page.evaluate('peers.size===0')
+    assert page.evaluate("document.querySelector('#remote-audio').srcObject===null")
     assert page.locator('#overlay-text').text_content().startswith('Permissão não confirmada')
     assert not errors,errors
     browser.close()
