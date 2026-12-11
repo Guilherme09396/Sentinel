@@ -1,6 +1,6 @@
 {
   "name": "sentinel-camera",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,9 +10,16 @@
     "start": "wrangler dev",
     "test": "node --test test/*.test.mjs",
     "dev:cloud": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "prepare:vigia": "node scripts/prepare-vigia-web.mjs",
+    "predeploy": "npm run prepare:vigia",
+    "predev:cloud": "npm run prepare:vigia",
+    "prestart": "npm run prepare:vigia"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.21"
   }
 }

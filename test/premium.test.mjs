@@ -68,3 +68,18 @@ test('vigia: no stale or false healthy state, offline resets arm, old reports re
  s.clock.t+=23000;assert.equal((await s.call('status',{id:d.id,cookie:a})).data.guard.state,'offline');assert.equal((await poll()).data.guard.armed,false);assert.equal((await report({state:'ok',count:1})).status,409);
  assert.equal((await ctrl({armed:true,expected:2})).status,200);assert.notEqual((await poll()).data.guard.epoch,cmd.epoch);assert.equal((await report({state:'ok',count:4})).status,409);
 });
+
+test('vigia web: explicit consent, authenticated reports, no guest control, stop and resume',async()=>{
+ const s=setup(),a=await s.login('a'),b=await s.login('b');
+ let d=(await s.call('create',{cookie:a,body:{name:'Web',guardCapable:true}})).data;
+ await grant(s,a,d.id,'b');const ctrl=(body,cookie=a)=>s.call('guard',{id:d.id,cookie,body});const poll=()=>s.call('poll',{id:d.id,cookie:a,auth:d.camera});
+ assert.equal((await ctrl({armed:true,expected:2},b)).status,403);assert.equal((await poll()).data.guard.armed,false);assert.equal((await ctrl({armed:true,expected:2})).status,200);
+ const {epoch}=(await poll()).data.guard;const report=(body,cookie=a)=>s.call('guard-report',{id:d.id,cookie,auth:d.camera,body:{epoch,...body}});
+ assert.equal((await report({state:'ok',count:3},b)).status,403);assert.equal((await report({state:'ok',count:3,image:'no'})).status,400);assert.equal((await report({state:'ok',count:3})).status,200);
+ s.clock.t+=4000;await poll();assert.equal((await report({state:'ok',count:3})).status,200);assert.equal((await s.call('status',{id:d.id,cookie:a})).data.guardEvents.length,1);assert.equal((await s.call('status',{id:d.id,cookie:b})).data.guard,undefined);
+ await ctrl({armed:false});assert.equal((await report({state:'ok',count:3})).status,409);assert.equal((await poll()).data.guard.armed,false);
+ await s.call('leave',{id:d.id,cookie:a,auth:d.camera,body:{}});assert.equal((await s.call('status',{id:d.id,cookie:a})).data.online,false);
+ d=(await s.call('resume',{id:d.id,cookie:a,body:{guardCapable:false}})).data;assert.equal((await ctrl({armed:true,expected:2})).status,400);
+ d=(await s.call('resume',{id:d.id,cookie:a,body:{guardCapable:true}})).data;assert.equal((await ctrl({armed:true,expected:2})).status,200);assert.notEqual((await poll()).data.guard.epoch,epoch);
+ await s.call('logout',{cookie:a,body:{}});assert.equal((await report({state:'ok',count:3})).status,403);
+});

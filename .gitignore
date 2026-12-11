@@ -15,3 +15,5 @@ node_modules/
 .env*
 
 android/app/src/main/assets/vigia-person.tflite
+
+public/vigia-assets/
