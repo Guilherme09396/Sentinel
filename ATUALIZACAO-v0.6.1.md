@@ -1,0 +1,1 @@
+Pacote cumulativo sobre v0.5.1, incluindo as mudanças da v0.6 e integração Firebase. Extraia sobre a pasta existente; preserve wrangler.jsonc e .git. Leia PUBLICAR.md. Não use Supabase. Login Google não incluído. APK requer compilação no GitHub.

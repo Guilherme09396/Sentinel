@@ -5,7 +5,7 @@ const same = (a,b) => {if(typeof a!=='string'||typeof b!=='string'||a.length!==b
 const validId = s => typeof s==='string' && /^[A-Za-z0-9_-]{16}$/.test(s);
 const validToken = s => typeof s==='string' && /^[A-Za-z0-9_-]{32}$/.test(s);
 export const securityHeaders = {
- 'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY',
+ 'Strict-Transport-Security':'max-age=31536000','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY',
  'Permissions-Policy':'camera=(self), microphone=(self), display-capture=()',
  'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
  'Cache-Control':'no-store'

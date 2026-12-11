@@ -1,17 +1,27 @@
+"""Real browser WebRTC with synthetic camera and simulated email verification / in-memory storage. Never production."""
 from playwright.sync_api import sync_playwright
-with sync_playwright() as p:
- b=p.chromium.launch(headless=True,args=['--no-sandbox','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--disable-dev-shm-usage'])
- a=b.new_context(permissions=['camera','microphone'],viewport={'width':390,'height':844}); c=a.new_page(); d=b.new_context(viewport={'width':1280,'height':800},accept_downloads=True); v=d.new_page(); errs=[]
- for page in [c,v]: page.on('pageerror',lambda e:errs.append(str(e)))
- c.goto('http://127.0.0.1:8787'); c.click('#choose-camera'); c.check('#capture-audio'); c.click('#start-camera'); c.wait_for_selector('#camera-active',timeout=15000); link=c.locator('#invite').input_value(); assert link
- v.goto(link); v.wait_for_selector('.saved-card'); v.click('.saved-card .primary'); v.wait_for_function("document.querySelector('#remote-video').videoWidth > 0 && document.querySelector('#viewer-status').textContent.includes('ao vivo')",timeout=30000)
- print('WebRTC live:',v.locator('#remote-video').evaluate('(v)=>[v.videoWidth,v.videoHeight,v.srcObject.getAudioTracks().length]')); 
- with v.expect_download() as shot: v.click('#snapshot')
- print('snapshot:',shot.value.suggested_filename)
- v.click('#record'); v.wait_for_timeout(1800)
- with v.expect_download() as vid: v.click('#record')
- print('recording:',vid.value.suggested_filename)
- v.click('#retry'); v.wait_for_function("document.querySelector('#remote-video').videoWidth > 0 && document.querySelector('#viewer-status').textContent.includes('ao vivo')",timeout=30000); print('reconnect OK')
- for page in [c,v]: assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
- c.click('#stop-camera'); v.wait_for_selector('#offline-overlay',timeout=12000); c.click('#start-camera'); c.wait_for_selector('#camera-active'); assert c.locator('#invite').input_value()==link; v.wait_for_function("document.querySelector('#remote-video').videoWidth > 0 && document.querySelector('#viewer-status').textContent.includes('ao vivo')",timeout=30000); v.click('#leave'); v.wait_for_selector('.saved-card'); v.reload(); v.wait_for_selector('.saved-card'); print('persistent pairing and reconnect OK'); assert not errs,errs
- b.close()
+from pathlib import Path
+import subprocess, urllib.request, urllib.error, shutil
+root=Path(__file__).resolve().parents[1]
+server=subprocess.Popen(['node',str(root/'test/mock-cloud-server.mjs')],stdout=subprocess.PIPE,text=True)
+try:
+ port=int(server.stdout.readline())
+ with sync_playwright() as p:
+  b=p.chromium.launch(executable_path=shutil.which('chromium'),headless=True,args=['--no-sandbox','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--disable-dev-shm-usage'])
+  errors=[]
+  def route(r):
+   request=r.request;u=request.url.replace('https://sentinel.test',f'http://127.0.0.1:{port}',1);headers=request.all_headers();headers.pop('host',None);headers.pop('content-length',None);data=request.post_data_buffer if request.method=='POST' else None
+   try: resp=urllib.request.urlopen(urllib.request.Request(u,data=data,headers=headers,method=request.method),timeout=10)
+   except urllib.error.HTTPError as e: resp=e
+   r.fulfill(status=resp.status,headers=dict(resp.headers),body=resp.read())
+  def login(email,cam=False):
+   ctx=b.new_context(permissions=['camera','microphone'] if cam else [],service_workers='block',viewport={'width':390,'height':844});ctx.route('https://sentinel.test/**',route);page=ctx.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.goto('https://sentinel.test/');page.fill('#email',email);page.fill('#password','test-password-123');page.click('#verify');page.wait_for_selector('#workspace');return page
+  c=login('owner@example.com',True);v=login('viewer@example.com');w=login('other@example.com');c.locator('[data-nav=capture]').click();c.click('#start');c.wait_for_selector('#local-frame',timeout=15000);c.on('dialog',lambda d:d.dismiss());print('Synthetic capture active')
+  # share via owner using same account in another browser, so capture is not stopped.
+  owner=login('owner@example.com');owner.wait_for_selector('.saved-card');owner.locator('.saved-card .secondary').click();owner.fill('#member-email','viewer@example.com');owner.locator('#member-form button').click();owner.wait_for_selector('.member-row');owner.fill('#member-email','other@example.com');owner.locator('#member-form button').click();owner.wait_for_function("document.querySelectorAll('.member-row').length===2");
+  for viewer in [v,w]:viewer.click('#refresh');viewer.wait_for_selector('.saved-card');viewer.locator('.saved-card .primary').click()
+  for viewer in [v,w]:viewer.wait_for_function("document.querySelector('#remote-video').videoWidth>0 && document.querySelector('#overlay').hidden",timeout=30000)
+  print('Two concurrent WebRTC viewers received real synthetic video')
+  owner.on('dialog',lambda d:d.accept());owner.locator('.member-row').filter(has_text='viewer@example.com').locator('button').click();v.wait_for_selector('#library',timeout=15000);assert w.locator('#overlay').is_hidden();print('Revocation stopped one viewer, other stayed live')
+  c.click('#stop');w.wait_for_selector('#overlay',timeout=15000);c.click('#start');w.wait_for_function("document.querySelector('#remote-video').videoWidth>0 && document.querySelector('#overlay').hidden",timeout=30000);print('Persistent camera and automatic reconnect OK');assert not errors,errors;b.close()
+finally:server.terminate();server.wait(timeout=5)

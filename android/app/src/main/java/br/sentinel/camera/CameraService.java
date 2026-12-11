@@ -26,14 +26,14 @@ public final class CameraService extends Service {
     private VideoCapturer capturer;
     private VideoSource source;
     private VideoTrack track;
-    private PeerConnection peer;
-    private final List<IceCandidate> pending=new ArrayList<>();
+    private static class Peer { PeerConnection pc; boolean ready; long started=android.os.SystemClock.elapsedRealtime(); final List<IceCandidate> pending=new ArrayList<>(); }
+    private final Map<Integer,Peer> peers=new HashMap<>();
+    private String pair;
     private List<PeerConnection.IceServer> ice=new ArrayList<>();
-    private boolean remoteReady=false;
+    
     private String base,id,auth,camName;
-    private int epoch, height, failures;
-    private long lastOfferAttempt;
-    private int peerGeneration;
+    private int height, failures;
+
     private static final String TAG="SentinelCamera";
     private boolean front;
     private static final String CHANNEL="sentinel_capture";
@@ -42,7 +42,7 @@ public final class CameraService extends Service {
     @Override public int onStartCommand(Intent i,int flags,int startId){
         if(i!=null&&"STOP".equals(i.getAction())){stopSelf();return START_NOT_STICKY;}
         if(i==null){stopSelf();return START_NOT_STICKY;}if(running)return START_NOT_STICKY;
-        base=i.getStringExtra("server");camName=i.getStringExtra("name");height=i.getIntExtra("height",720);front=i.getBooleanExtra("front",false);
+        base=BuildConfig.SERVER_ORIGIN;pair=i.getStringExtra("pair");camName=i.getStringExtra("name");height=i.getIntExtra("height",720);front=i.getBooleanExtra("front",false);
         if(base==null||!base.startsWith("https://")){stopSelf();return START_NOT_STICKY;}
         NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Monitoramento ativo",NotificationManager.IMPORTANCE_LOW));
         running=true;status="Preparando câmera…";invite="";
@@ -62,13 +62,12 @@ public final class CameraService extends Service {
         if(chosen==null)throw new IOException("Câmera indisponível");capturer=chosen;source=factory.createVideoSource(false);texture=SurfaceTextureHelper.create("SentinelCapture",egl.getEglBaseContext());capturer.initialize(texture,this,source.getCapturerObserver());capturer.startCapture((height*16/9+1)&~1,height,24);track=factory.createVideoTrack("sentinel-video",source);
     }
     void createRoom() throws Exception {
-        SharedPreferences prefs=getSharedPreferences("sentinel_links",MODE_PRIVATE);
-        String savedId=prefs.getString(base+".id",null),owner=prefs.getString(base+".owner",null);
+        JSONObject stored=DeviceStore.read(this,base);
         JSONObject payload=new JSONObject().put("name",camName);
-        JSONObject r=savedId!=null&&owner!=null?request("resume","POST",payload,owner,savedId):request("create","POST",payload,null,null);
-        id=r.getString("id");auth=r.getString("camera");ice=parseIce(r.getJSONArray("iceServers"));
-        if(!prefs.edit().putString(base+".id",id).putString(base+".owner",r.getString("owner")).commit())throw new IOException("Vínculo não salvo");
-        invite=base+"/#room="+id+"&key="+r.getString("invite");setStatus("Câmera ativa · aguardando monitor");
+        JSONObject r=stored!=null?request("resume","POST",payload,stored.getString("owner"),stored.getString("id")):request("create","POST",payload.put("pair",pair==null?"":pair),null,null);
+        pair=null;id=r.getString("id");auth=r.getString("camera");ice=parseIce(r.getJSONArray("iceServers"));
+        DeviceStore.write(this,base,id,r.getString("owner"));
+        setStatus("Câmera ativa · aguardando monitor");
     }
     List<PeerConnection.IceServer> parseIce(JSONArray a) throws JSONException {List<PeerConnection.IceServer> list=new ArrayList<>();for(int j=0;j<a.length();j++){JSONObject o=a.getJSONObject(j);Object raw=o.get("urls");List<String> urls=new ArrayList<>();if(raw instanceof JSONArray){JSONArray arr=(JSONArray)raw;for(int k=0;k<arr.length();k++)urls.add(arr.getString(k));}else urls.add(String.valueOf(raw));list.add(PeerConnection.IceServer.builder(urls).setUsername(o.optString("username","")).setPassword(o.optString("credential","")).createIceServer());}return list;}
     void schedulePoll(long delay){if(!closing)try{worker.schedule(this::poll,delay,TimeUnit.MILLISECONDS);}catch(RejectedExecutionException ignored){}}
@@ -79,32 +78,32 @@ public final class CameraService extends Service {
             JSONObject r=request("poll","GET",null,auth,id);
             delay=Math.max(3000,Math.min(6000,r.optLong("pollAfterMs",3000)));
             if(closing)return;
-            boolean viewer=r.optBoolean("viewerConnected",false);
-            int serverEpoch=r.getInt("epoch");
-            if(!viewer){if(peer!=null)closePeer();epoch=serverEpoch;lastOfferAttempt=0;setStatus("Câmera ativa · aguardando monitor");}
-            JSONArray events=r.getJSONArray("events");
-            for(int j=0;j<events.length();j++){
-                try{event(events.getJSONObject(j));}catch(Exception ex){Log.e(TAG,"Falha ao processar sinal WebRTC",ex);closePeer();setStatus("Falha na negociação: "+message(ex));}
-            }
-            // The server drains events on poll. Recover even if a joined event was lost.
-            if(viewer&&(peer==null||epoch!=serverEpoch)&&(lastOfferAttempt==0||android.os.SystemClock.elapsedRealtime()-lastOfferAttempt>=12000)){
-                makeOffer(serverEpoch);
-            }
+            JSONArray epochs=r.getJSONArray("epochs");Set<Integer> live=new HashSet<>();for(int j=0;j<epochs.length();j++)live.add(epochs.getInt(j));
+            for(int e:new ArrayList<>(peers.keySet()))if(!live.contains(e))closePeer(e);
+            JSONArray events=r.getJSONArray("events");for(int j=0;j<events.length();j++){JSONObject ev=events.getJSONObject(j);try{event(ev);}catch(Exception ex){Log.e(TAG,"Falha ao processar sinal",ex);closePeer(ev.optInt("epoch",-1));}}
+            for(int e:live){Peer p=peers.get(e);if(p!=null&&!p.ready&&android.os.SystemClock.elapsedRealtime()-p.started>24000){closePeer(e);p=null;}if(p==null)makeOffer(e);}
+            setStatus("Câmera ativa · "+live.size()+" espectador(es) autorizado(s)");
             failures=0;
         }catch(HttpError e){
+            closeAll();
             if(e.code==403||e.code==404){fail("Sessão interrompida. Ative novamente com o mesmo vínculo.");return;}
             failures++;Log.w(TAG,"Sinalização HTTP "+e.code);setStatus("Sinalização instável · HTTP "+e.code+" · tentando recuperar");
-        }catch(Exception e){failures++;Log.e(TAG,"Falha de sinalização",e);setStatus("Sinalização instável · "+message(e));}
+        }catch(Exception e){closeAll();failures++;Log.e(TAG,"Falha de sinalização",e);setStatus("Sinalização instável · "+message(e));}
         schedulePoll(Math.min(15000,delay+failures*1000L));
     }
-    void event(JSONObject ev) throws Exception {int e=ev.getInt("epoch");if(e<epoch)return;String type=ev.getString("type");if(type.equals("left")){closePeer();epoch=e;setStatus("Câmera ativa · aguardando monitor");return;}if(type.equals("joined")){makeOffer(e);return;}if(e!=epoch||peer==null)return;JSONObject data=ev.getJSONObject("data");if(type.equals("answer")){PeerConnection p=peer;p.setRemoteDescription(new Sdp(){@Override public void onSetSuccess(){queue(()->{if(peer!=p)return;remoteReady=true;Log.i(TAG,"Resposta do monitor recebida");for(IceCandidate c:pending)p.addIceCandidate(c);pending.clear();});}@Override public void onSetFailure(String error){queue(()->{if(peer==p){closePeer();setStatus("Falha na resposta · tentando recuperar");}});}},new SessionDescription(SessionDescription.Type.ANSWER,data.getString("sdp")));}else if(type.equals("ice")){IceCandidate c=new IceCandidate(data.optString("sdpMid",""),data.optInt("sdpMLineIndex",0),data.getString("candidate"));if(remoteReady)peer.addIceCandidate(c);else pending.add(c);}}
-    void queue(Runnable r){if(!closing)try{worker.execute(()->{if(!closing)try{r.run();}catch(RuntimeException ex){Log.e(TAG,"Falha em callback WebRTC",ex);setStatus("Falha na negociação: "+message(ex));}});}catch(RejectedExecutionException ignored){}}
-    void makeOffer(int e){lastOfferAttempt=android.os.SystemClock.elapsedRealtime();setStatus("Monitor detectado · preparando vídeo…");Log.i(TAG,"Monitor detectado; iniciando negociação WebRTC");closePeer();epoch=e;final int generation=peerGeneration;PeerConnection.RTCConfiguration cfg=new PeerConnection.RTCConfiguration(ice);cfg.sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN;PeerConnection p=factory.createPeerConnection(cfg,new PeerConnection.Observer(){public void onSignalingChange(PeerConnection.SignalingState s){}public void onIceConnectionChange(PeerConnection.IceConnectionState s){queue(()->{if(epoch!=e||peerGeneration!=generation||peer==null)return;switch(s){case CONNECTED:case COMPLETED:setStatus("Monitor conectado · ao vivo");break;case FAILED:setStatus("Falha de mídia · tentando recuperar");closePeer();break;case DISCONNECTED:setStatus("Conexão de mídia interrompida · aguardando rede");break;default:break;}});}public void onIceConnectionReceivingChange(boolean b){}public void onIceGatheringChange(PeerConnection.IceGatheringState s){}public void onIceCandidate(IceCandidate c){queue(()->{if(epoch!=e||peerGeneration!=generation||peer==null)return;try{signal("ice",new JSONObject().put("candidate",c.sdp).put("sdpMid",c.sdpMid).put("sdpMLineIndex",c.sdpMLineIndex),e);}catch(Exception ex){setStatus("Falha ao negociar rede");}});}public void onIceCandidatesRemoved(IceCandidate[] c){}public void onAddStream(MediaStream s){}public void onRemoveStream(MediaStream s){}public void onDataChannel(DataChannel d){}public void onRenegotiationNeeded(){}});if(p==null){setStatus("Falha ao criar conexão de mídia");return;}peer=p;if(p.addTrack(track,Collections.singletonList("sentinel-stream"))==null){closePeer();setStatus("Falha ao adicionar vídeo · tentando recuperar");return;}setStatus("Conectando monitor…");p.createOffer(new Sdp(){@Override public void onCreateSuccess(SessionDescription d){queue(()->{if(peer!=p)return;p.setLocalDescription(new Sdp(){@Override public void onSetSuccess(){queue(()->{if(peer!=p)return;try{signal("offer",new JSONObject().put("type","offer").put("sdp",d.description),e);Log.i(TAG,"Oferta de vídeo enviada");}catch(Exception ex){Log.e(TAG,"Falha no envio da oferta",ex);closePeer();setStatus("Falha no envio da oferta · tentando recuperar");}});}@Override public void onSetFailure(String err){queue(()->{if(peer==p){closePeer();setStatus("Falha na oferta local · tentando recuperar");}});}},d);});}@Override public void onCreateFailure(String error){queue(()->{if(peer==p){closePeer();setStatus("Falha na oferta de vídeo · tentando recuperar");}});}},new MediaConstraints());}
-    void signal(String type,JSONObject data,int e) throws Exception {if(closing||epoch!=e)return;request("signal","POST",new JSONObject().put("type",type).put("data",data).put("epoch",e),auth,id);}
+    void event(JSONObject ev) throws Exception {int e=ev.getInt("epoch");String type=ev.getString("type");if(type.equals("left")){closePeer(e);return;}if(type.equals("joined")){makeOffer(e);return;}Peer p=peers.get(e);if(p==null)return;JSONObject data=ev.getJSONObject("data");if(type.equals("answer")){p.pc.setRemoteDescription(new Sdp(){@Override public void onSetSuccess(){queue(()->{if(peers.get(e)!=p)return;p.ready=true;for(IceCandidate c:p.pending)p.pc.addIceCandidate(c);p.pending.clear();});}@Override public void onSetFailure(String error){queue(()->{if(peers.get(e)==p)closePeer(e);});}},new SessionDescription(SessionDescription.Type.ANSWER,data.getString("sdp")));}else if(type.equals("ice")){IceCandidate c=new IceCandidate(data.optString("sdpMid",""),data.optInt("sdpMLineIndex",0),data.getString("candidate"));if(p.ready)p.pc.addIceCandidate(c);else if(p.pending.size()<128)p.pending.add(c);}}
+    void queue(Runnable r){if(!closing)try{worker.execute(()->{if(!closing)try{r.run();}catch(RuntimeException ex){Log.e(TAG,"Falha em callback WebRTC",ex);}});}catch(RejectedExecutionException ignored){}}
+    void makeOffer(int e){closePeer(e);final Peer slot=new Peer();PeerConnection.RTCConfiguration cfg=new PeerConnection.RTCConfiguration(ice);cfg.sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN;
+        PeerConnection p=factory.createPeerConnection(cfg,new PeerConnection.Observer(){public void onSignalingChange(PeerConnection.SignalingState s){}public void onIceConnectionChange(PeerConnection.IceConnectionState s){queue(()->{if(peers.get(e)==slot&&s==PeerConnection.IceConnectionState.FAILED)closePeer(e);});}public void onIceConnectionReceivingChange(boolean b){}public void onIceGatheringChange(PeerConnection.IceGatheringState s){}public void onIceCandidate(IceCandidate c){queue(()->{if(peers.get(e)!=slot)return;try{signal("ice",new JSONObject().put("candidate",c.sdp).put("sdpMid",c.sdpMid).put("sdpMLineIndex",c.sdpMLineIndex),e);}catch(Exception ex){closePeer(e);}});}public void onIceCandidatesRemoved(IceCandidate[] c){}public void onAddStream(MediaStream s){}public void onRemoveStream(MediaStream s){}public void onDataChannel(DataChannel d){}public void onRenegotiationNeeded(){}});
+        if(p==null)return;slot.pc=p;peers.put(e,slot);if(p.addTrack(track,Collections.singletonList("sentinel-stream"))==null){closePeer(e);return;}
+        p.createOffer(new Sdp(){@Override public void onCreateSuccess(SessionDescription d){queue(()->{if(peers.get(e)!=slot)return;p.setLocalDescription(new Sdp(){@Override public void onSetSuccess(){queue(()->{if(peers.get(e)!=slot)return;try{signal("offer",new JSONObject().put("type","offer").put("sdp",d.description),e);}catch(Exception ex){closePeer(e);}});}@Override public void onSetFailure(String err){queue(()->{if(peers.get(e)==slot)closePeer(e);});}},d);});}@Override public void onCreateFailure(String error){queue(()->{if(peers.get(e)==slot)closePeer(e);});}},new MediaConstraints());
+    }
+    void signal(String type,JSONObject data,int e) throws Exception {if(closing||!peers.containsKey(e))return;request("signal","POST",new JSONObject().put("type",type).put("data",data).put("epoch",e),auth,id);}
     static class Sdp implements SdpObserver {public void onCreateSuccess(SessionDescription d){}public void onSetSuccess(){}public void onCreateFailure(String e){}public void onSetFailure(String e){}}
     static class HttpError extends IOException {final int code;HttpError(int c,String m){super(m);code=c;}}
     JSONObject request(String path,String method,JSONObject body,String token,String room) throws Exception {URL u=new URL(base+"/api/"+path+(room==null?"":"?id="+URLEncoder.encode(room,"UTF-8")));HttpURLConnection c=(HttpURLConnection)u.openConnection();try{c.setInstanceFollowRedirects(false);c.setConnectTimeout(6000);c.setReadTimeout(6000);c.setRequestMethod(method);c.setRequestProperty("Accept","application/json");if(token!=null)c.setRequestProperty("Authorization","Bearer "+token);if(body!=null){c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}}int code=c.getResponseCode();if(code<200||code>=300)throw new HttpError(code,"HTTP "+code);try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1){out.write(b,0,n);if(out.size()>2_000_000)throw new IOException("Resposta muito grande");}return new JSONObject(out.toString("UTF-8"));}}finally{c.disconnect();}}
-    void closePeer(){peerGeneration++;PeerConnection old=peer;peer=null;remoteReady=false;pending.clear();if(old!=null){try{old.close();}catch(RuntimeException e){Log.e(TAG,"Falha ao fechar conexão",e);}try{old.dispose();}catch(RuntimeException e){Log.e(TAG,"Falha ao liberar conexão",e);}}}
+    void closePeer(int e){Peer old=peers.remove(e);if(old!=null){try{old.pc.close();}catch(RuntimeException ex){Log.e(TAG,"Falha ao fechar conexão",ex);}try{old.pc.dispose();}catch(RuntimeException ex){Log.e(TAG,"Falha ao liberar conexão",ex);}}}
+    void closeAll(){for(int e:new ArrayList<>(peers.keySet()))closePeer(e);}
     @Override public void onTaskRemoved(Intent rootIntent){stopSelf();super.onTaskRemoved(rootIntent);}
-    @Override public void onDestroy(){closing=true;invite="";if(!status.startsWith("Falha")&&!status.startsWith("Erro")&&!status.startsWith("Sessão")&&!status.startsWith("Câmera desconectada")&&!status.startsWith("Captura interrompida"))status="Monitoramento encerrado";stopForeground(STOP_FOREGROUND_REMOVE);worker.execute(()->{try{closePeer();if(capturer!=null){try{capturer.stopCapture();}catch(Exception ignored){}capturer.dispose();}if(track!=null)track.dispose();if(source!=null)source.dispose();if(texture!=null)texture.dispose();if(factory!=null)factory.dispose();if(egl!=null)egl.release();if(auth!=null&&id!=null)try{request("leave","POST",new JSONObject(),auth,id);}catch(Exception ignored){}}finally{if(wake!=null&&wake.isHeld())wake.release();running=false;}});worker.shutdown();super.onDestroy();}
+    @Override public void onDestroy(){closing=true;invite="";if(!status.startsWith("Falha")&&!status.startsWith("Erro")&&!status.startsWith("Sessão")&&!status.startsWith("Câmera desconectada")&&!status.startsWith("Captura interrompida"))status="Monitoramento encerrado";stopForeground(STOP_FOREGROUND_REMOVE);worker.execute(()->{try{closeAll();if(capturer!=null){try{capturer.stopCapture();}catch(Exception ignored){}capturer.dispose();}if(track!=null)track.dispose();if(source!=null)source.dispose();if(texture!=null)texture.dispose();if(factory!=null)factory.dispose();if(egl!=null)egl.release();if(auth!=null&&id!=null)try{request("leave","POST",new JSONObject(),auth,id);}catch(Exception ignored){}}finally{if(wake!=null&&wake.isHeld())wake.release();running=false;}});worker.shutdown();super.onDestroy();}
 }

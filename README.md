@@ -1,52 +1,35 @@
-# Atualização v0.5.1
+# Sentinel 0.6.1 — Firebase
 
-**Antes de seguir este guia, leia [CORRECAO-v0.5.1.md](CORRECAO-v0.5.1.md)**. O fluxo de cadastro agora salva o convite antes de iniciar a visualização.
+Atualização incremental sobre **0.5.1 Cloud Fix**. Site/PWA + APK Android (câmera nativa). Novo modelo de identidade por e-mail verificado, autorização por conta e sinalização por espectador. O vídeo continua WebRTC, não armazenado pelo servidor.
 
-# Sentinel v0.5.1 — Cloud Edition (beta)
+## Antes de publicar
 
-## Objetivo
-Site/PWA e câmera Android usam a mesma origem HTTPS fixa do Cloudflare Workers. A API preserva o protocolo v0.4 e utiliza um Durable Object com SQLite para vínculos, bibliotecas, leases e mensagens de sinalização. O vídeo WebRTC não é armazenado no backend. A aplicação não usa Cloudflare Tunnel em produção.
+Leia `PUBLICAR.md`. Esta atualização é uma migração de segurança **incompatível com os convites antigos**. Os registros anteriores ficam no Durable Object, mas as antigas rotas anônimas não são usadas pelo novo Worker. É preciso cadastrar as câmeras uma única vez no novo modelo. Não exclua o Worker nem altere a migração `v1` do Wrangler. Não faça rollback para v0.5.1 com câmeras privadas em uso: o rollback reativa o protocolo antigo. Mantenha o endereço definitivo do Worker.
 
-## Publicar
-1. Extraia o ZIP em uma pasta nova, abra o PowerShell nessa pasta (onde está `wrangler.jsonc`). Use Node.js 22 ou superior.
-2. Execute:
+## Recursos
 
-```powershell
-npm test
-npm install
-npx wrangler login
-npx wrangler whoami
-npm run dev:cloud
-```
+- Login por e-mail e senha via Firebase Auth com verificação obrigatória de e-mail, sessão própria no Worker de 12 horas em cookie HttpOnly/Secure/SameSite=Strict.
+- Central responsiva com contagem, busca, filtros, status e último contato.
+- Vínculo de Android por código aleatório, de uso único, válido por 5 minutos. O servidor HTTPS é definido no build via `SENTINEL_SERVER_ORIGIN`. Não existe campo de servidor no APK.
+- Permissões individuais por conta de e-mail verificado; revogação pelo proprietário. A pessoa convidada entra no Sentinel antes de receber acesso. Não há link de acesso público ou chave de espectador persistida no navegador.
+- Até 3 espectadores simultâneos por câmera (limite do backend, não garantia de desempenho). Uma conexão WebRTC independente por espectador. Para começar, use 480p.
+- Vínculo permanente, disponibilidade por heartbeat, reconexão, modo câmera web e modo câmera Android com serviço em primeiro plano/notificação.
+- Zoom digital local de 1× a 4× e deslocamento da imagem, tela cheia, som quando a origem oferece áudio, foto e gravação manual de até cinco minutos. O APK Android transmite vídeo sem áudio nesta versão. O zoom não altera a lente nem o conteúdo das gravações e fotos (captura original).
+- Identidade do dispositivo Android protegida com Android Keystore AES-GCM; origem HTTPS fixa; bloqueio de captura de tela da Activity nativa; permissões e notificação visíveis. As gravações e fotos baixadas no monitor ficam sob responsabilidade do usuário.
 
-Abra `http://localhost:8787` e `http://localhost:8787/api/health`. O modo local do Wrangler tem um banco separado da produção. Teste a criação de vínculo, a câmera indisponível e a reativação. Encerre o teste com Ctrl+C.
+## Arquitetura e segurança
 
-3. Publique na sua conta:
+O Worker utiliza `cloud/premium.mjs` no mesmo Durable Object existente, com prefixo de dados `p6:`. O Firebase é usado apenas para autenticação; as senhas e tokens de autenticação do provedor não são persistidos pelo Sentinel. Sessões locais, ACLs e sinalização ficam no Durable Object. O código de pareamento não libera visualização; é uma credencial de cadastro e deve ser mantido privado. Os tokens de sessão e de dispositivo são aleatórios e tratados como segredos. O servidor verifica ACL e sessão em cada operação de visualização; uma revogação remove a sessão de mídia e o próximo poll encerra a conexão correspondente. O aplicativo fecha conexões quando detecta falha de sinalização. A câmera web é encerrada ao sair da página/ocultar a aba; apenas o Android usa captura prolongada com tela bloqueada. Não há ativação remota sem autorização no aparelho.
 
-```powershell
-npm run deploy
-```
+HTTPS protege a sinalização; DTLS-SRTP protege mídia WebRTC. Não é criptografia de ponta a ponta independente do servidor de sinalização contra comprometimento do próprio serviço. O servidor e as contas autorizadas continuam sendo partes confiáveis. Um espectador autorizado pode gravar ou fotografar a tela. Não há promessa de risco zero. Mantenha Android, navegador, conta do Cloudflare e conta de e-mail atualizados e protegidos. Evite redes/dispositivos comprometidos. Antes de comercializar: auditoria independente, assinatura release permanente, estratégia de sessão/revogação por conta, retenção/limpeza de registros e limites de abuso, revisão de privacidade, testes de carga, TURN com credenciais temporárias, monitoramento e testes físicos. Não exponha o servidor Node antigo (`server.mjs`) nem o servidor de testes.
 
-O Wrangler fará upload dos arquivos de `public`, implantará a API e provisionará o Durable Object pela migração `v1` de `wrangler.jsonc`. Caso ainda não tenha um subdomínio workers.dev, configure-o no painel Cloudflare. Use um Worker novo chamado `sentinel` ou, se esse nome já pertencer a outro projeto, altere apenas `name` antes de publicar pela primeira vez. Nunca renomeie o Worker nem o Durable Object sem uma migração planejada.
+## Testes
 
-4. Copie a URL real informada no terminal (`https://sentinel.<seu-subdominio>.workers.dev`). Abra o site e a rota `/api/health`; a resposta esperada é `{"ok":true,"version":"0.5.1","storage":"durable"}`. Não use a URL ilustrativa. O site deve mostrar V0.5 · Cloud Edition. Não configure PUBLIC_ORIGIN e não inicie cloudflared ou npm start em produção. Depois de validar, o PC pode ser desligado.
+`npm test`: 23 testes Node aprovados nesta entrega (incluindo 5 testes de autenticação Firebase com API simulada; armazenamento KV simulado). `python test/layout_test.py`: cinco tamanhos de tela aprovados, API simulada. `python test/browser_test.py`: teste de integração com câmera sintética e dois espectadores incluído; nesta execução o Chromium bloqueou a navegação (`ERR_BLOCKED_BY_ADMINISTRATOR`) antes de iniciar a mídia. Sem SDK/Gradle, o APK não foi compilado neste ambiente. Sem configuração Firebase/Cloudflare do usuário, a autenticação real e o Worker publicado não foram testados. A sessão Sentinel dura até 12 horas e não é revogada automaticamente por uma redefinição de senha no Firebase. Login Google não incluído. O APK continua beta debug.
 
-## APK
-O APK v0.4 aceita a URL nova e serve para um teste curto. Não use essa versão continuamente em produção porque consulta a API a cada 600ms. A v0.5 usa 3 segundos em visualização, 6 segundos sem monitor, e inclui mensagem DNS mais clara. Para gerar, copie os arquivos desta versão sobre o repositório GitHub já existente, preservando a pasta `.git`. Não copie `data`, `.wrangler`, `.dev.vars`, chaves ou dependências. O workflow corrigido (Java 17, SDK 35, Gradle 8.9) está incluído. Faça commit e push; baixe o artefato `Sentinel-Camera-v0.5.1-APK` na aba Actions após a execução verde. Extraia o ZIP, instale o APK e configure a URL real do Worker. Se o Android recusar a atualização por assinatura incompatível, o debug APK anterior pode precisar ser desinstalado, o que apaga seus dados locais. Faça isso antes de criar o vínculo definitivo. Não distribua o debug APK como versão comercial.
+## Referências
 
-## Teste prioritário online
-- Ative a câmera Android com o app aberto e compartilhe o convite uma única vez. Abra no navegador/PWA que será usado regularmente no monitor. Não use janela anônima ou o navegador interno de mensageiros se não quiser perder o cadastro.
-- Confirme a imagem ao vivo. Bloqueie a tela da câmera e confirme se o serviço e a notificação permanecem ativos. Teste por pelo menos alguns minutos e verifique a bateria/temperatura.
-- Encerre o serviço pela opção Encerrar. O monitor deve manter a câmera cadastrada como indisponível. Em queda abrupta, o heartbeat expira após 22 segundos, e a próxima consulta detecta a mudança.
-- Abra novamente o APK e ative o monitoramento. A mesma identidade será reutilizada enquanto as preferências locais e o banco existirem. A tela de visualização tenta reconectar.
-- Feche e reabra o monitor; confira Minhas câmeras. Teste em outra rede (4G/5G) além do Wi-Fi. Desligue o PC e confirme novamente.
-
-## Custos e limitações
-- Workers e SQLite Durable Objects têm cotas gratuitas diárias. Uma câmera sem visualizador consultando a cada 6s gera aproximadamente 14.400 polls por dia; dois clientes a cada 3s por 24h geram aproximadamente 57.600 polls, além de sinalização e biblioteca. Acompanhe as cotas compartilhadas da conta, incluindo duração e armazenamento. O plano gratuito não é promessa de disponibilidade 24h ilimitada. A versão atual usa polling para compatibilidade; WebSockets com hibernação são a evolução para escala.
-- STUN é a configuração padrão. TURN pode ser necessário em NATs/redes restritas, tem custo potencial e não está provisionado. O Worker não é servidor de mídia. A API aceita configuração opcional `ICE_SERVERS_JSON` como secret, mas não use credenciais TURN fixas de longa duração para produção pública.
-- O banco local antigo não é importado automaticamente, e dados do navegador e Android são separados por origem. Pareie novamente uma vez na URL fixa. Não apague `data` local se quiser manter a versão antiga para backup.
-- Ainda não há login em nuvem. A biblioteca depende de cookie/localStorage e a câmera das credenciais locais. Limpar todos os dados, trocar navegador ou reinstalar pode exigir novo vínculo. Convites são segredos de acesso: não publique em repositórios, logs ou grupos públicos. A câmera só inicia com consentimento do operador; mantenha a notificação Android e monitore apenas ambientes autorizados.
-- Esta versão é beta pessoal: a criação de câmeras é pública com limitação básica por IP, sem autenticação de cadastro, proteção antiabuso avançada ou recuperação de conta. Não divulgue como serviço comercial; limite uso a testes próprios. Para publicar amplamente, implemente autenticação e controles de abuso, quotas por usuário, TURN temporário e testes de estabilidade.
-
-## Verificações desta entrega
-12 testes Node aprovados (8 servidor local + 4 protocolo cloud usando armazenamento simulado). Sintaxe JS conferida. Não foi possível baixar Wrangler devido a falha DNS do ambiente (EAI_AGAIN); não houve teste no runtime workerd, deploy real ou compilação do novo APK neste ambiente. A validação física de câmera, redes diferentes e tela apagada permanece pendente. Não confundir a geração de um APK com validação da transmissão.
+- https://firebase.google.com/docs/auth/web/password-auth
+- https://firebase.google.com/docs/reference/rest/auth/
+- https://www.rfc-editor.org/rfc/rfc8827.html
+- https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables

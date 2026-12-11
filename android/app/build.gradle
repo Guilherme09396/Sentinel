@@ -1,8 +1,11 @@
 plugins { id 'com.android.application' }
+def sentinelOrigin = (System.getenv('SENTINEL_SERVER_ORIGIN') ?: project.findProperty('sentinelServerOrigin') ?: '').toString().trim().replaceAll('/+$','')
+if (!(sentinelOrigin ==~ /https:\/\/[A-Za-z0-9.-]+/)) throw new GradleException('Configure SENTINEL_SERVER_ORIGIN com a origem HTTPS definitiva, sem caminho.')
 android {
     namespace 'br.sentinel.camera'
     compileSdk 35
-    defaultConfig { applicationId 'br.sentinel.camera'; minSdk 26; targetSdk 35; versionCode 6; versionName '0.5.1' }
+    buildFeatures { buildConfig true }
+    defaultConfig { applicationId 'br.sentinel.camera'; minSdk 26; targetSdk 35; versionCode 8; versionName '0.6.1'; buildConfigField 'String', 'SERVER_ORIGIN', '"' + sentinelOrigin + '"' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies { implementation 'io.github.webrtc-sdk:android:137.7151.05' }

@@ -43,14 +43,16 @@ jobs:
           test -f android/app/build.gradle
           test -f android/settings.gradle
       - name: Compile debug APK
+        env:
+          SENTINEL_SERVER_ORIGIN: ${{ vars.SENTINEL_SERVER_ORIGIN }}
         run: gradle -p android :app:assembleDebug --no-daemon --stacktrace
       - name: Prepare artifact
         run: |
           test -s android/app/build/outputs/apk/debug/app-debug.apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk Sentinel-Camera-v0.5.1-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk Sentinel-Camera-v0.6.1-debug.apk
       - name: Upload APK
         uses: actions/upload-artifact@v5
         with:
-          name: Sentinel-Camera-v0.5.1-APK
-          path: Sentinel-Camera-v0.5.1-debug.apk
+          name: Sentinel-Camera-v0.6.1-APK
+          path: Sentinel-Camera-v0.6.1-debug.apk
           if-no-files-found: error
