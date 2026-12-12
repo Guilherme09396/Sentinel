@@ -110,12 +110,13 @@ public final class CameraService extends Service {
             @Override public void onCapturerStopped(){target.onCapturerStopped();}
             @Override public void onFrameCaptured(VideoFrame frame){
                 int rotation=FrameOrientation.rotation(sensor,physicalOrientation,facingFront,frame.getRotation());
-                VigiaDetector g=vigia;if(g!=null&&!vigiaThermal)g.frame(frame,rotation);NativeReplay rr=replay;if(rr!=null)rr.frame(frame,rotation);
-                if(rotation==frame.getRotation()){target.onFrameCaptured(frame);return;}
+                if(rotation==frame.getRotation()){target.onFrameCaptured(frame);}else{
                 // Forward the existing buffer with corrected metadata; do not duplicate pixels.
                 frame.getBuffer().retain();
                 VideoFrame adjusted=new VideoFrame(frame.getBuffer(),rotation,frame.getTimestampNs());
-                try{target.onFrameCaptured(adjusted);}finally{adjusted.release();}
+                try{target.onFrameCaptured(adjusted);}finally{adjusted.release();}}
+                // Forward live video first. Auxiliary consumers must never retain camera textures.
+                VigiaDetector g=vigia;if(g!=null&&!vigiaThermal)g.frame(frame,rotation);NativeReplay rr=replay;if(rr!=null)rr.frame(frame,rotation);
             }
         };
     }
@@ -157,7 +158,7 @@ public final class CameraService extends Service {
         if(captureAudio)audioBuilder.setSamplesReadyCallback(this::inspectAudio);
         JavaAudioDeviceModule adm=audioBuilder.createAudioDeviceModule();
         adm.setMicrophoneMute(!captureAudio);
-        try{factory=PeerConnectionFactory.builder().setAudioDeviceModule(adm).setVideoEncoderFactory(new SoftwareVideoEncoderFactory()).setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext())).createPeerConnectionFactory();}finally{adm.release();}
+        try{factory=PeerConnectionFactory.builder().setAudioDeviceModule(adm).setVideoEncoderFactory(new DefaultVideoEncoderFactory(egl.getEglBaseContext(),true,false)).setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext())).createPeerConnectionFactory();}finally{adm.release();}
         CameraEnumerator en=Camera2Enumerator.isSupported(this)?new Camera2Enumerator(this):new Camera1Enumerator(false);CameraVideoCapturer chosen=null;String chosenName=null;
         CameraVideoCapturer.CameraEventsHandler events=new CameraVideoCapturer.CameraEventsHandler(){public void onCameraError(String e){fail("Erro na câmera. Reinicie o monitoramento.");}public void onCameraDisconnected(){fail("Câmera desconectada.");}public void onCameraFreezed(String e){fail("Captura interrompida. Reinicie o monitoramento.");}public void onCameraOpening(String n){}public void onFirstFrameAvailable(){}public void onCameraClosed(){}};
         for(String n:en.getDeviceNames())if(en.isFrontFacing(n)==front){chosen=en.createCapturer(n,events);if(chosen!=null){chosenName=n;break;}}
@@ -175,7 +176,7 @@ public final class CameraService extends Service {
             return;
         }
         int thermal=Build.VERSION.SDK_INT>=29?getSystemService(PowerManager.class).getCurrentThermalStatus():0;
-        PowerPolicy.Profile profile=PowerPolicy.profile(peers.isEmpty()&&((vigia!=null&&vigia.armed())||(replay!=null&&replay.allowed()))?480:height,thermal,captureRunning && captureFps==12);
+        PowerPolicy.Profile profile=PowerPolicy.profile(height,thermal,captureRunning && captureFps==12);
         if(!captureRunning){
             capturer.startCapture(profile.width(),profile.height(),profile.fps());
             captureRunning=true;
@@ -225,7 +226,7 @@ public final class CameraService extends Service {
             vigiaThermal=thermal>=PowerManager.THERMAL_STATUS_SEVERE;
             if(guardOn&&vigiaThermal)g.thermal();
             if(!needed)clearAuthorization();
-            NativeReplay rr=replay;if(rr!=null){rr.authorize(requestedAt,vigiaThermal);for(Peer p:peers.values())if(p.replayChannel!=null){if(!rr.allowed()&&!p.replayCleared){try{p.replayCleared=replayJson(p,new JSONObject().put("type","clear"));}catch(Exception ignored){}}else if(rr.allowed())p.replayCleared=false;}}
+            NativeReplay rr=replay;if(rr!=null){rr.authorize(requestedAt,vigiaThermal);rr.setLive(needed);for(Peer p:peers.values())if(p.replayChannel!=null){if(!rr.allowed()&&!p.replayCleared){try{p.replayCleared=replayJson(p,new JSONObject().put("type","clear"));}catch(Exception ignored){}}else if(rr.allowed())p.replayCleared=false;}}
             updateCapture(needed||(guardOn&&!vigiaThermal)||(rr!=null&&rr.allowed()));
             confirmAuthorization(requestedAt,needed);
             if(!needed && !live.isEmpty()){closeAll();schedulePoll(1000);return;}
@@ -256,7 +257,7 @@ public final class CameraService extends Service {
     boolean replayJson(Peer p,JSONObject obj){try{return p.replayChannel.send(new DataChannel.Buffer(java.nio.ByteBuffer.wrap(obj.toString().getBytes(StandardCharsets.UTF_8)),false));}catch(Exception ex){return false;}}
     void replayUnavailable(Peer p){try{replayJson(p,new JSONObject().put("type","unavailable"));}catch(Exception ignored){}}
     void replayRequest(int e,Peer p,String msg){if(p.sendingReplay)return;if(!replayEligible(e,p)){if(replayOwners.contains(e)&&peers.get(e)==p)replayUnavailable(p);return;}long now=SystemClock.elapsedRealtime();if(now-p.lastReplayRequest<350)return;p.lastReplayRequest=now;try{JSONObject req=new JSONObject(msg);NativeReplay rr=replay;if("list".equals(req.optString("type"))){JSONArray list=new JSONArray();for(ReplayBuffer.Clip c:rr.ring.list(now))list.put(new JSONObject().put("id",c.id).put("start",c.start).put("end",c.end));replayJson(p,new JSONObject().put("type","list").put("clips",list).put("now",rr.wallNow()));return;}if(!"clip".equals(req.optString("type")))return;long id=req.optLong("id",-1);ReplayBuffer.Clip c=rr.ring.get(id,now);if(c==null){replayUnavailable(p);return;}long ttl=ReplayBuffer.HOUR-(now-c.elapsed);if(!replayJson(p,new JSONObject().put("type","begin").put("id",id).put("size",c.data.length).put("mime","video/webm;codecs=vp8").put("ttl",ttl)))return;p.sendingReplay=true;sendReplayChunk(e,p,rr,id,0,c.data.length,now+Math.min(15000,ttl));}catch(Exception ex){p.sendingReplay=false;replayUnavailable(p);}}
-    void sendReplayChunk(int e,Peer p,NativeReplay rr,long clipId,int offset,int total,long deadline){try{long now=SystemClock.elapsedRealtime();if(!replayEligible(e,p)||rr!=replay||now>=deadline||rr.ring.get(clipId,now)==null){p.sendingReplay=false;if(peers.get(e)==p)replayUnavailable(p);return;}if(offset==total){p.sendingReplay=false;replayJson(p,new JSONObject().put("type","end").put("id",clipId));return;}int next=offset;if(p.replayChannel.bufferedAmount()<65536){byte[] data=rr.ring.chunk(clipId,offset,16384,now);if(data==null){p.sendingReplay=false;replayUnavailable(p);return;}try{if(!replayEligible(e,p)||!p.replayChannel.send(new DataChannel.Buffer(java.nio.ByteBuffer.wrap(data),true))){p.sendingReplay=false;replayUnavailable(p);return;}next+=data.length;}finally{Arrays.fill(data,(byte)0);}}final int n=next;worker.schedule(()->sendReplayChunk(e,p,rr,clipId,n,total,deadline),15,TimeUnit.MILLISECONDS);}catch(Exception ex){p.sendingReplay=false;if(peers.get(e)==p)replayUnavailable(p);}}
+    void sendReplayChunk(int e,Peer p,NativeReplay rr,long clipId,int offset,int total,long deadline){try{long now=SystemClock.elapsedRealtime();if(!replayEligible(e,p)||rr!=replay||now>=deadline||rr.ring.get(clipId,now)==null){p.sendingReplay=false;if(peers.get(e)==p)replayUnavailable(p);return;}if(offset==total){p.sendingReplay=false;replayJson(p,new JSONObject().put("type","end").put("id",clipId));return;}int next=offset;if(p.replayChannel.bufferedAmount()<65536){byte[] data=rr.ring.chunk(clipId,offset,16384,now);if(data==null){p.sendingReplay=false;replayUnavailable(p);return;}try{if(!replayEligible(e,p)||!p.replayChannel.send(new DataChannel.Buffer(java.nio.ByteBuffer.wrap(data),true))){p.sendingReplay=false;replayUnavailable(p);return;}next+=data.length;}finally{Arrays.fill(data,(byte)0);}}final int n=next;worker.schedule(()->sendReplayChunk(e,p,rr,clipId,n,total,deadline),35,TimeUnit.MILLISECONDS);}catch(Exception ex){p.sendingReplay=false;if(peers.get(e)==p)replayUnavailable(p);}}
     void signal(String type,JSONObject data,int e) throws Exception {if(closing||!peers.containsKey(e))return;request("signal","POST",new JSONObject().put("type",type).put("data",data).put("epoch",e),auth,id);}
     static class Sdp implements SdpObserver {public void onCreateSuccess(SessionDescription d){}public void onSetSuccess(){}public void onCreateFailure(String e){}public void onSetFailure(String e){}}
     static class HttpError extends IOException {final int code;HttpError(int c,String m){super(m);code=c;}}

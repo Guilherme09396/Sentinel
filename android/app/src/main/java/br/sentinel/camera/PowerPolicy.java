@@ -9,8 +9,8 @@ final class PowerPolicy {
     }
     // Caps video payload bitrate, not total wire traffic. WebRTC can select less.
     static int bitrate(int height,int viewers){
-        int single=height>=1080?2200000:height>=720?1200000:600000;
-        return Math.min(single,2400000/Math.max(1,Math.min(3,viewers)));
+        int single=height>=1080?2800000:height>=720?1800000:900000;
+        return Math.min(single,3600000/Math.max(1,Math.min(3,viewers)));
     }
     static Profile profile(int requested,int thermal,boolean wasReduced){
         int h=requested>=1080?1080:requested>=720?720:480;

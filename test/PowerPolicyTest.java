@@ -11,10 +11,10 @@ public class PowerPolicyTest {
         eq(PowerPolicy.profile(1080,1,true).height(),1080);
         eq(PowerPolicy.profile(-1,0,false).height(),480);
         eq(PowerPolicy.profile(1080,0,false).width()%2,0);
-        eq(PowerPolicy.bitrate(480,1),600000);
-        eq(PowerPolicy.bitrate(1080,1),2200000);
-        eq(PowerPolicy.bitrate(1080,3),800000);
-        eq(PowerPolicy.bitrate(720,2),1200000);
+        eq(PowerPolicy.bitrate(480,1),900000);
+        eq(PowerPolicy.bitrate(1080,1),2800000);
+        eq(PowerPolicy.bitrate(1080,3),1200000);
+        eq(PowerPolicy.bitrate(720,2),1800000);
         System.out.println("PowerPolicy: 13 assertions passed");
     }
 }

@@ -42,9 +42,9 @@ final class VigiaDetector {
     void frame(VideoFrame frame,int rotation){
         long now=SystemClock.elapsedRealtime();String e=epoch;
         if(!armed()||e==null||now-lastSample<4000||!busy.compareAndSet(false,true))return;
-        lastSample=now;Bitmap bitmap=null;
-        try{bitmap=smallBitmap(frame,rotation);final Bitmap input=bitmap;executor.execute(()->{
-            try{if(!armed()||!e.equals(epoch))return;
+        lastSample=now;final VideoFrame sample;try{sample=AuxiliaryFrame.copy(frame,rotation,416);}catch(RuntimeException|LinkageError ex){busy.set(false);if(armed()&&e.equals(epoch))latest.set(new Report(e,"error",0));return;}
+        try{executor.execute(()->{Bitmap input=null;
+            try{if(!armed()||!e.equals(epoch))return;input=smallBitmap(sample,rotation);
                 if(detector==null)detector=ObjectDetector.createFromOptions(context,ObjectDetector.ObjectDetectorOptions.builder().setBaseOptions(BaseOptions.builder().setModelAssetPath("vigia-person.tflite").build()).setCategoryAllowlist(Collections.singletonList("person")).setScoreThreshold(.50f).setMaxResults(30).build());
                 MPImage image=new BitmapImageBuilder(input).build();int count;
                 try{count=detector.detect(image).detections().size();}finally{image.close();}
@@ -52,8 +52,8 @@ final class VigiaDetector {
                 int[] grid=lumaGrid(input);boolean useMotion=motionEnabled;VigiaActivitySignal.Result signal=VigiaActivitySignal.assess(grid,useMotion?previous:null,count);previous=useMotion&&!signal.uncertain?grid:null;
                 if(armed()&&e.equals(epoch))latest.set(signal.uncertain?new Report(e,"uncertain",0):new Report(e,"ok",Math.min(30,count),useMotion?signal.motion:null));
             }catch(Exception|LinkageError ex){if(armed()&&e.equals(epoch))latest.set(new Report(e,"error",0));releaseDetector();}
-            finally{input.recycle();busy.set(false);}
-        });}catch(Exception|LinkageError ex){if(bitmap!=null)bitmap.recycle();busy.set(false);if(armed()&&e.equals(epoch))latest.set(new Report(e,"error",0));}
+            finally{if(input!=null)input.recycle();sample.release();busy.set(false);}
+        });}catch(Exception|LinkageError ex){sample.release();busy.set(false);if(armed()&&e.equals(epoch))latest.set(new Report(e,"error",0));}
     }
     private static int[] lumaGrid(Bitmap b){int[] out=new int[32*24];for(int y=0;y<24;y++)for(int x=0;x<32;x++){int p=b.getPixel(Math.min(b.getWidth()-1,(int)((x+.5)*b.getWidth()/32)),Math.min(b.getHeight()-1,(int)((y+.5)*b.getHeight()/24)));out[y*32+x]=(int)Math.round(.299*((p>>16)&255)+.587*((p>>8)&255)+.114*(p&255));}return out;}
     private static int clamp(int n){return Math.max(0,Math.min(255,n));}
