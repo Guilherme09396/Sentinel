@@ -78,3 +78,10 @@ body{background:var(--bg)}header{background:#0e171f;border-color:var(--line)}.wo
 
 .wall-toolbar .layout-switch{margin-left:auto}.wall-toolbar:has(#wall-count[hidden]){justify-content:flex-end}.wall-toolbar:has(#wall-count[hidden]) .layout-switch{margin-left:0}.wall-toolbar #wall-eco{margin-right:0}
 @media(max-width:700px){.wall-toolbar:has(#wall-count[hidden]){display:flex;justify-content:space-between;flex-wrap:nowrap}.wall-toolbar:has(#wall-count[hidden]) #wall-eco{flex:0 1 auto}.wall-toolbar .layout-switch{flex:none}}
+
+/* Clean view reclaims the entire stage, including the landscape side dock. */
+.watch-stage.immersive.clean-view,.watch-stage.immersive.clean-view:has(#replay-panel:not([hidden])){grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:0;}
+.watch-stage.immersive.clean-view #watch-frame.immersive{grid-row:1;grid-column:1;cursor:pointer;}
+.watch-stage.immersive.clean-view #immersive-controls,.watch-stage.immersive.clean-view .replay-deck,.watch-stage.immersive.clean-view .video-badge{display:none!important;}
+.watch-stage.immersive.clean-view #watch-frame:focus:not(:focus-visible){outline:none;}
+.watch-stage.immersive #hide-immersive-controls{white-space:nowrap;}
