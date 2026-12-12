@@ -79,9 +79,12 @@ body{background:var(--bg)}header{background:#0e171f;border-color:var(--line)}.wo
 .wall-toolbar .layout-switch{margin-left:auto}.wall-toolbar:has(#wall-count[hidden]){justify-content:flex-end}.wall-toolbar:has(#wall-count[hidden]) .layout-switch{margin-left:0}.wall-toolbar #wall-eco{margin-right:0}
 @media(max-width:700px){.wall-toolbar:has(#wall-count[hidden]){display:flex;justify-content:space-between;flex-wrap:nowrap}.wall-toolbar:has(#wall-count[hidden]) #wall-eco{flex:0 1 auto}.wall-toolbar .layout-switch{flex:none}}
 
-/* Clean view reclaims the entire stage, including the landscape side dock. */
-.watch-stage.immersive.clean-view,.watch-stage.immersive.clean-view:has(#replay-panel:not([hidden])){grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:0;}
-.watch-stage.immersive.clean-view #watch-frame.immersive{grid-row:1;grid-column:1;cursor:pointer;}
+/* Clean view: one compact, separate button; no tap-to-reveal on video. */
+.watch-stage.immersive.clean-view,.watch-stage.immersive.clean-view:has(#replay-panel:not([hidden])){grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;gap:0;}
+.watch-stage.immersive.clean-view #watch-frame.immersive,.watch-stage.immersive.clean-view:has(#replay-panel:not([hidden])) #watch-frame.immersive{grid-row:1;grid-column:1;}
 .watch-stage.immersive.clean-view #immersive-controls,.watch-stage.immersive.clean-view .replay-deck,.watch-stage.immersive.clean-view .video-badge{display:none!important;}
-.watch-stage.immersive.clean-view #watch-frame:focus:not(:focus-visible){outline:none;}
 .watch-stage.immersive #hide-immersive-controls{white-space:nowrap;}
+#show-immersive-dock{display:none;}
+.watch-stage.immersive.clean-view #show-immersive-dock:not([hidden]){grid-row:2;grid-column:1;display:flex;align-items:center;justify-content:flex-end;background:#05090d;padding:0 8px;}
+#show-immersive-controls{min-height:44px;width:auto;min-width:100px;max-width:100%;padding:4px 12px;border:0;border-radius:8px;background:transparent;color:#b8c9d2;font-size:12px;font-weight:600;white-space:nowrap;}
+#show-immersive-controls:hover,#show-immersive-controls:focus-visible{background:#172630;color:#e8f4f0;}
