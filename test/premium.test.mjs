@@ -84,12 +84,43 @@ test('vigia web: explicit consent, authenticated reports, no guest control, stop
  await s.call('logout',{cookie:a,body:{}});assert.equal((await report({state:'ok',count:3})).status,403);
 });
 
-test('replay: owner-only DTLS/SCTP channel on web camera, guest and native signaling blocked',async()=>{
+test('replay: owner-only DTLS/SCTP channel on web camera, guest signaling blocked',async()=>{
  const s=setup(),a=await s.login('a'),b=await s.login('b'),d=(await s.call('create',{cookie:a,body:{name:'Web'}})).data;await grant(s,a,d.id,'b');const own=(await join(s,a,d.id)).data,guest=(await join(s,b,d.id)).data;
  const poll=await s.call('poll',{id:d.id,auth:d.camera,cookie:a});assert.deepEqual(poll.data.ownerEpochs,[own.epoch]);
  const dc=secureSdp()+'m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n';
  const offer=(v,sdp)=>s.call('signal',{id:d.id,cookie:a,auth:d.camera,body:{epoch:v.epoch,type:'offer',data:{type:'offer',sdp}}});
  assert.equal((await offer(own,dc)).status,200);assert.equal((await offer(guest,dc)).status,400);assert.equal((await offer(own,dc.replace('UDP/DTLS/SCTP','UDP/SCTP'))).status,400);
- const n=await camera(s,a),nv=(await join(s,a,n.id)).data;assert.equal((await s.call('signal',{id:n.id,auth:n.camera,body:{epoch:nv.epoch,type:'offer',data:{type:'offer',sdp:dc}}})).status,400);
  assert.equal((await s.call('signal',{id:d.id,cookie:b,auth:guest.viewer,body:{epoch:guest.epoch,type:'answer',data:{type:'answer',sdp:dc}}})).status,400);
+});
+
+// Regression v0.8.4: an Android offer includes audio, video and a Replay data channel.
+// The native camera must not require a web session cookie to negotiate the owner's channel.
+test('native replay + audio + armed Vigia: owner offer and answer reach their peers',async()=>{
+ const s=setup(),a=await s.login('a'),b=await s.login('b'),d=await camera(s,a);
+ const n=(await s.call('resume',{id:d.id,auth:d.owner,body:{guardCapable:true}})).data;
+ assert.equal((await s.call('guard',{id:n.id,cookie:a,body:{armed:true,expected:2,motionEnabled:true}})).status,200);
+ await grant(s,a,n.id,'b');const own=(await join(s,a,n.id)).data,guest=(await join(s,b,n.id)).data;
+ const poll=()=>s.call('poll',{id:n.id,auth:n.camera});const state=(await poll()).data;
+ assert.equal(state.guard.armed,true);assert.deepEqual(state.ownerEpochs,[own.epoch]);
+ const fp='a=fingerprint:sha-256 '+Array(32).fill('AB').join(':')+'\r\n';
+ const av=['v=0','o=- 1 1 IN IP4 127.0.0.1','s=-','t=0 0','m=video 9 UDP/TLS/RTP/SAVPF 96','a=rtpmap:96 VP8/90000',''].join('\r\n')+fp+'m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n'+fp;
+ const sdp=av+'m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n'+fp;
+ const offer=(v,description,auth=n.camera)=>s.call('signal',{id:n.id,auth,body:{epoch:v.epoch,type:'offer',data:{type:'offer',sdp:description}}});
+ const answer=(v,cookie,description)=>s.call('signal',{id:n.id,auth:v.viewer,cookie,body:{epoch:v.epoch,type:'answer',data:{type:'answer',sdp:description}}});
+ assert.equal((await offer(own,sdp)).status,200);
+ assert.equal((await s.call('poll',{id:n.id,auth:own.viewer,cookie:a})).data.events[0].data.sdp,sdp);
+ assert.equal((await answer(own,a,sdp)).status,200);
+ assert.ok((await poll()).data.events.some(e=>e.epoch===own.epoch&&e.type==='answer'&&e.data.sdp===sdp));
+ // Vigia reports may continue while the three-media offer is negotiated.
+ assert.equal((await s.call('guard-report',{id:n.id,auth:n.camera,body:{epoch:state.guard.epoch,state:'ok',count:2}})).status,200);
+ // No new rights for guests or unauthenticated viewers.
+ assert.equal((await offer(guest,sdp)).status,400);assert.equal((await answer(guest,b,sdp)).status,400);
+ assert.equal((await offer(guest,av)).status,200);assert.equal((await answer(guest,b,av)).status,200);
+ assert.equal((await offer(own,sdp.replace('UDP/DTLS/SCTP','UDP/SCTP'))).status,400);
+ assert.equal((await offer(own,sdp.slice(0,-fp.length))).status,400);
+ assert.equal((await offer(own,sdp,d.camera)).status,403);
+ assert.equal((await answer(own,b,sdp)).status,403);
+ await s.call('logout',{cookie:a,body:{}});
+ assert.equal((await answer(own,a,sdp)).status,403);
+ assert.equal((await offer(own,sdp)).status,409);
 });
