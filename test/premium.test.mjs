@@ -83,3 +83,13 @@ test('vigia web: explicit consent, authenticated reports, no guest control, stop
  d=(await s.call('resume',{id:d.id,cookie:a,body:{guardCapable:true}})).data;assert.equal((await ctrl({armed:true,expected:2})).status,200);assert.notEqual((await poll()).data.guard.epoch,epoch);
  await s.call('logout',{cookie:a,body:{}});assert.equal((await report({state:'ok',count:3})).status,403);
 });
+
+test('replay: owner-only DTLS/SCTP channel on web camera, guest and native signaling blocked',async()=>{
+ const s=setup(),a=await s.login('a'),b=await s.login('b'),d=(await s.call('create',{cookie:a,body:{name:'Web'}})).data;await grant(s,a,d.id,'b');const own=(await join(s,a,d.id)).data,guest=(await join(s,b,d.id)).data;
+ const poll=await s.call('poll',{id:d.id,auth:d.camera,cookie:a});assert.deepEqual(poll.data.ownerEpochs,[own.epoch]);
+ const dc=secureSdp()+'m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n';
+ const offer=(v,sdp)=>s.call('signal',{id:d.id,cookie:a,auth:d.camera,body:{epoch:v.epoch,type:'offer',data:{type:'offer',sdp}}});
+ assert.equal((await offer(own,dc)).status,200);assert.equal((await offer(guest,dc)).status,400);assert.equal((await offer(own,dc.replace('UDP/DTLS/SCTP','UDP/SCTP'))).status,400);
+ const n=await camera(s,a),nv=(await join(s,a,n.id)).data;assert.equal((await s.call('signal',{id:n.id,auth:n.camera,body:{epoch:nv.epoch,type:'offer',data:{type:'offer',sdp:dc}}})).status,400);
+ assert.equal((await s.call('signal',{id:d.id,cookie:b,auth:guest.viewer,body:{epoch:guest.epoch,type:'answer',data:{type:'answer',sdp:dc}}})).status,400);
+});
