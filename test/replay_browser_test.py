@@ -20,11 +20,11 @@ with sync_playwright() as p:
     page.evaluate("""async()=>{const source=document.createElement('canvas');source.width=1280;source.height=720;const ctx=source.getContext('2d');let f=0;const draw=()=>{ctx.fillStyle=f++%2?'#c12':'#284';ctx.fillRect(0,0,1280,720);};draw();window.drawTimer=setInterval(draw,40);window.streamTest=source.captureStream(25);const v=document.createElement('video');v.muted=true;v.playsInline=true;v.srcObject=streamTest;await v.play();window.cameraPreview=v;window.allowed=true;window.runner=mod.recordReplay(streamTest.getVideoTracks()[0],()=>allowed,()=>{},{video:v,live:()=>true});}""")
     page.wait_for_function('runner.ring.list().length>=1',timeout=12000)
     info=page.evaluate("""async()=>{const c=runner.ring.get(1);const v=document.getElementById('preview');v.src=URL.createObjectURL(new Blob([c.data],{type:c.mime}));await v.play();return {w:v.videoWidth,h:v.videoHeight,live:cameraPreview.videoWidth,bytes:c.data.byteLength};}""")
-    assert info['w']==320 and info['h']==240 and info['live']==1280 and info['bytes']>0,info
+    assert info['w']==640 and info['h']==360 and info['live']==1280 and info['bytes']>0,info
     page.evaluate("runner.stop()")
     assert page.evaluate("streamTest.getVideoTracks()[0].readyState==='live' && runner.ring.bytes===0")
     page.evaluate("clearInterval(drawTimer);streamTest.getTracks().forEach(t=>t.stop())")
-    print('Replay econômico: 1280x720 ao vivo / 320x240 histórico; parada não interrompe fonte.')
+    print('Replay econômico: 1280x720 ao vivo / 640x360 histórico; parada não interrompe fonte.')
     assert not errors,errors
     browser.close()
 print('Replay: Chromium codifica e decodifica um trecho real de mídia sintética; limpeza confirmada.')

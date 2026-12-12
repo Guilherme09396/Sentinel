@@ -7,12 +7,15 @@ import java.nio.charset.StandardCharsets;
 
 /** Bounded RAM-only video history. All access synchronized; expiry is based on elapsed time. */
 final class ReplayBuffer {
-    static final long HOUR=3600000, LIMIT=128L*1024*1024;
+    static final long HOUR=3600000, LIMIT=192L*1024*1024;
     static final int MAX_CLIP=2*1024*1024;
     static final class Clip { final long id,start,end,elapsed; final byte[] data;
         Clip(long id,long start,long end,long elapsed,byte[] data){this.id=id;this.start=start;this.end=end;this.elapsed=elapsed;this.data=data;}}
+    private final long limit;
+    ReplayBuffer(){this(Math.min(LIMIT,Math.max(16L*1024*1024,Runtime.getRuntime().maxMemory()/3)));}
+    ReplayBuffer(long limit){this.limit=Math.min(LIMIT,Math.max(1,limit));}
     private final ArrayDeque<Clip> clips=new ArrayDeque<>(); private long bytes,seq;
-    synchronized void prune(long now){while(!clips.isEmpty()&&(now-clips.peek().elapsed>=HOUR||bytes>LIMIT)){Clip c=clips.remove();bytes-=c.data.length;Arrays.fill(c.data,(byte)0);}}
+    synchronized void prune(long now){while(!clips.isEmpty()&&(now-clips.peek().elapsed>=HOUR||bytes>limit)){Clip c=clips.remove();bytes-=c.data.length;Arrays.fill(c.data,(byte)0);}}
     synchronized void add(long start,long end,long elapsed,byte[] data,long now){if(data.length==0||data.length>MAX_CLIP||now-elapsed>=HOUR||end<=start||end-start>25000){Arrays.fill(data,(byte)0);return;}clips.add(new Clip(++seq,start,end,elapsed,data));bytes+=data.length;prune(now);}
     synchronized List<Clip> list(long now){prune(now);return new ArrayList<>(clips);}
     synchronized Clip get(long id,long now){prune(now);for(Clip c:clips)if(c.id==id)return c;return null;}

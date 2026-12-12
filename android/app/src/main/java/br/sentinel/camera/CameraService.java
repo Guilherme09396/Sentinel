@@ -192,6 +192,7 @@ public final class CameraService extends Service {
         try{
             RtpParameters params=p.videoSender.getParameters();
             if(params.encodings.isEmpty())return;
+            params.degradationPreference=RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE;
             for(RtpParameters.Encoding enc:params.encodings){enc.maxBitrateBps=cap;enc.maxFramerate=captureFps;}
             if(p.videoSender.setParameters(params)){p.budget=cap;p.budgetFps=captureFps;}
         }catch(RuntimeException ex){Log.w(TAG,"Limite de vídeo não suportado pelo dispositivo");}
