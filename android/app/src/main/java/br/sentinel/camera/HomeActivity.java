@@ -17,18 +17,18 @@ public final class HomeActivity extends Activity {
     void add(LinearLayout box,View v,int margin){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(margin);box.addView(v,p);}
     GradientDrawable shape(int color,int line){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(22));d.setStroke(dp(1),line);return d;}
     void role(LinearLayout root,String index,String title,String description,String action,int color,int border,Class<?> target){
-        LinearLayout card=new LinearLayout(this);card.setOrientation(1);card.setPadding(dp(20),dp(18),dp(20),dp(18));card.setBackground(shape(color,border));
-        add(card,text(index,12,MINT,true),0);add(card,text(title,25,WHITE,true),12);add(card,text(description,15,MUTED,false),8);
-        Button open=new Button(this);open.setText(action+"  →");open.setAllCaps(false);open.setTextColor(BG);open.setBackground(shape(MINT,MINT));open.setMinHeight(dp(48));open.setOnClickListener(v->startActivity(new Intent(this,target)));card.setClickable(true);card.setOnClickListener(v->open.performClick());add(card,open,20);add(root,card,16);
+        LinearLayout card=new LinearLayout(this);card.setOrientation(1);card.setPadding(dp(18),dp(14),dp(18),dp(14));card.setBackground(shape(color,border));
+        add(card,text(index,11,MINT,true),0);add(card,text(title,23,WHITE,true),8);add(card,text(description,15,MUTED,false),8);
+        Button open=new Button(this);open.setText(action+"  →");open.setAllCaps(false);open.setTextColor(BG);open.setBackground(shape(MINT,MINT));open.setMinHeight(dp(48));open.setOnClickListener(v->startActivity(new Intent(this,target)));card.setClickable(true);card.setOnClickListener(v->open.performClick());add(card,open,14);add(root,card,12);
     }
     @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(24),dp(20),dp(24),dp(24));scroll.addView(root);setContentView(scroll);
         root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(24),dp(20)+i.getSystemWindowInsetTop(),dp(24),dp(24)+i.getSystemWindowInsetBottom());return i;});root.requestApplyInsets();
-        add(root,text("◈  SENTINEL",16,MINT,true),0);add(root,text("Sua central de\nsegurança.",32,WHITE,true),20);add(root,text("Escolha como usar este aparelho. Seus vínculos ficam salvos na conta.",15,MUTED,false),8);
+        add(root,text("◈  SENTINEL",16,MINT,true),0);add(root,text("Monitoramento privado.",32,WHITE,true),20);add(root,text("Escolha o modo deste aparelho.",15,MUTED,false),8);
         deviceStatus=text("",13,MINT,true);add(root,deviceStatus,20);
-        role(root,"01  /  CENTRAL AO VIVO","Usar como espectador","Veja seus ambientes, personalize a grade e gerencie os acessos.","Abrir central",0xff142b27,0xff31584a,ViewerActivity.class);
-        role(root,"02  /  DISPOSITIVO","Usar como câmera","Transforme este aparelho em uma câmera vinculada, inclusive com tela bloqueada.","Configurar câmera",0xff172633,0xff31495d,MainActivity.class);
-        add(root,text("Acesso autenticado · Vídeo criptografado\nSomente ambientes autorizados · v0.8.6 Performance",12,MUTED,false),24);
+        role(root,"01  /  CENTRAL AO VIVO","Usar como espectador","Ao vivo, Replay e Vigia em uma central.","Abrir central",0xff142b27,0xff31584a,ViewerActivity.class);
+        role(root,"02  /  DISPOSITIVO","Usar como câmera","Capture imagens, com Replay e Vigia opcionais.","Configurar câmera",0xff172633,0xff31495d,MainActivity.class);
+        add(root,text("Acesso autenticado · Vídeo criptografado\nSomente ambientes autorizados · v0.8.7 Studio",12,MUTED,false),24);
     }
     @Override public void onResume(){super.onResume();deviceStatus.setText(CameraService.running?"●  Câmera deste aparelho em funcionamento":DeviceStore.linked(this,BuildConfig.SERVER_ORIGIN)?"◈  Este aparelho está vinculado":"○  Nenhuma câmera nativa vinculada");}
 }

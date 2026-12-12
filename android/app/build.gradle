@@ -5,7 +5,7 @@ android {
     namespace 'br.sentinel.camera'
     compileSdk 35
     buildFeatures { buildConfig true }
-    defaultConfig { applicationId 'br.sentinel.camera'; minSdk 26; targetSdk 35; versionCode 21; versionName '0.8.6'; buildConfigField 'String', 'SERVER_ORIGIN', '"' + sentinelOrigin + '"' }
+    defaultConfig { applicationId 'br.sentinel.camera'; minSdk 26; targetSdk 35; versionCode 22; versionName '0.8.7'; buildConfigField 'String', 'SERVER_ORIGIN', '"' + sentinelOrigin + '"' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies {

@@ -11,16 +11,16 @@ with sync_playwright() as p:
     browser=p.chromium.launch(headless=True,executable_path=shutil.which('chromium'),args=['--no-sandbox','--disable-dev-shm-usage','--autoplay-policy=no-user-gesture-required'])
     page=browser.new_page(viewport={'width':390,'height':844});page.set_default_timeout(18000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.set_content(html);page.evaluate(setup);page.add_script_tag(content=(root/'app.js').read_text());page.wait_for_selector('#wall-grid .wall-tile');page.wait_for_function("[...document.querySelectorAll('.wall-screen video')].filter(v=>v.srcObject?.getVideoTracks().length>0).length===4")
     assert page.evaluate('sessions.size===4');assert page.evaluate("[...document.querySelectorAll('.wall-screen video')].every(v=>v.muted&&v.srcObject.getAudioTracks().length===1)")
-    page.locator('.wall-actions button').nth(0).click();assert page.evaluate("!document.querySelector('.wall-screen video').muted");page.locator('.wall-actions button').nth(2).click();assert page.evaluate("[...document.querySelectorAll('.wall-screen video')].filter(v=>!v.muted).length===1")
+    page.locator('.wall-actions button:not(.wall-open):not(.wall-focus-action)').nth(0).click();assert page.evaluate("!document.querySelector('.wall-screen video').muted");page.locator('.wall-actions button:not(.wall-open):not(.wall-focus-action)').nth(1).click();assert page.evaluate("[...document.querySelectorAll('.wall-screen video')].filter(v=>!v.muted).length===1")
     # Studio: focus and switch without creating a new authenticated media session.
     page.evaluate("window.beforeFocus=[...sessions.keys()];window.beforeJoins=calls.filter(x=>x[0]==='/api/join').length")
-    page.locator('.wall-screen').nth(0).click();assert page.locator('body').evaluate("e=>e.classList.contains('wall-expanded')");assert page.locator('.wall-tile:visible').count()==1
+    page.locator('.wall-focus-action').nth(0).click();assert page.locator('body').evaluate("e=>e.classList.contains('wall-expanded')");assert page.locator('.wall-tile:visible').count()==1
     page.locator('#wall-focus-options button').nth(2).click();assert page.locator('.wall-tile:visible strong').inner_text()=='Ambiente 3'
     assert page.evaluate("JSON.stringify([...sessions.keys()])===JSON.stringify(beforeFocus)&&calls.filter(x=>x[0]==='/api/join').length===beforeJoins")
     page.click('#wall-focus-back');assert page.locator('.wall-tile:visible').count()==4
     page.keyboard.press('Escape');assert not page.locator('body').evaluate("e=>e.classList.contains('wall-expanded')")
     # Efficiency: focus preserves selected stream while releasing other leases.
-    page.click('#wall-eco');page.locator('.wall-screen').nth(0).click();page.wait_for_function('sessions.size===1');assert page.locator('.wall-tile:visible').count()==1
+    page.click('#wall-eco');page.locator('.wall-focus-action').nth(0).click();page.wait_for_function('sessions.size===1');assert page.locator('.wall-tile:visible').count()==1
     page.click('#wall-focus-back');page.wait_for_function('sessions.size===4');page.keyboard.press('Escape');page.click('#wall-eco')
     page.click('#wall-one');assert page.locator('#wall-grid').get_attribute('data-columns')=='1';assert page.evaluate("JSON.parse(localStorage.getItem('sentinel.wall.owner')).columns===1")
     page.click('#wall-two');assert page.locator('#wall-grid').get_attribute('data-columns')=='2'
@@ -36,5 +36,5 @@ with sync_playwright() as p:
     # ICE is not available in this harness; simulate connected state to test peer adoption, not media transport.
     page.wait_for_function("[...wall.tiles.values()].some(t=>t.id==='cam0'&&t.pc?.remoteDescription&&t.remote?.getVideoTracks().length&&!t.polling)")
     page.evaluate("window.adopted=[...wall.tiles.values()].find(t=>t.id==='cam0');window.originalPC=adopted.pc;window.originalAuth=adopted.auth;window.joinsBefore=calls.filter(x=>x[0]==='/api/join').length;Object.defineProperty(originalPC,'connectionState',{value:'connected',configurable:true});")
-    page.locator('.wall-actions button').nth(1).click();page.wait_for_selector('#watch');page.wait_for_function('sessions.size===1');assert page.evaluate('wall.tiles.size===0');assert page.evaluate("active.auth===originalAuth&&peers.get(active.epoch)?.pc===originalPC&&calls.filter(x=>x[0]==='/api/join').length===joinsBefore");assert not errors,errors
+    page.locator('.wall-screen').first.click();page.wait_for_selector('#watch');page.wait_for_function('sessions.size===1');assert page.evaluate('wall.tiles.size===0');assert page.evaluate("active.auth===originalAuth&&peers.get(active.epoch)?.pc===originalPC&&calls.filter(x=>x[0]==='/api/join').length===joinsBefore");assert not errors,errors
     print('Studio: focus and switch without join, layout preferences, bounded fast polling; 4 negotiated synthetic track pairs, audio tracks and exclusive audio selection, 4 custom slots, saved preferences, 5 viewport sizes, pause, revocation, single-view handoff OK');browser.close()

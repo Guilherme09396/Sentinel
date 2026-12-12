@@ -73,12 +73,12 @@ jobs:
       - name: Prepare artifact
         run: |
           test -s android/app/build/outputs/apk/debug/app-debug.apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk Sentinel-Camera-v0.8.6-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk Sentinel-Camera-v0.8.7-debug.apk
       - name: Upload APK
         uses: actions/upload-artifact@v5
         with:
-          name: Sentinel-Camera-v0.8.6-APK
-          path: Sentinel-Camera-v0.8.6-debug.apk
+          name: Sentinel-Camera-v0.8.7-APK
+          path: Sentinel-Camera-v0.8.7-debug.apk
           if-no-files-found: error
       - name: Publish versioned APK to GitHub Releases
         if: github.ref == 'refs/heads/main' && github.event.repository.private == false
@@ -86,11 +86,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          cp Sentinel-Camera-v0.8.6-debug.apk Sentinel-Android-v0.8.6.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose Sentinel-Android-v0.8.6.apk
-          sha256sum Sentinel-Android-v0.8.6.apk > Sentinel-Android-v0.8.6.apk.sha256
-          if gh release view sentinel-v0.8.6 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          cp Sentinel-Camera-v0.8.7-debug.apk Sentinel-Android-v0.8.7.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose Sentinel-Android-v0.8.7.apk
+          sha256sum Sentinel-Android-v0.8.7.apk > Sentinel-Android-v0.8.7.apk.sha256
+          if gh release view sentinel-v0.8.7 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo '::notice::Versão já publicada; não será sobrescrita. Para substituir um build, publique nova versão.'
           else
-            gh release create sentinel-v0.8.6 Sentinel-Android-v0.8.6.apk Sentinel-Android-v0.8.6.apk.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Sentinel v0.8.6 — Performance (beta)' --notes 'APK beta. Replay temporário, tela cheia e download pelo site. A assinatura deve coincidir para atualizar uma instalação existente.' --prerelease
+            gh release create sentinel-v0.8.7 Sentinel-Android-v0.8.7.apk Sentinel-Android-v0.8.7.apk.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Sentinel v0.8.7 — Studio (beta)' --notes 'APK beta. Replay temporário, tela cheia e download pelo site. A assinatura deve coincidir para atualizar uma instalação existente.' --prerelease
           fi
